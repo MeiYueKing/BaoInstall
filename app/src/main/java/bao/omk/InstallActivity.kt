@@ -219,7 +219,12 @@ private fun InstallDialog(
     val state = controller.state
     val installing = state is InstallState.Installing
 
-    fun dismiss() {
+    /**
+     * [keepCache] 为 true 时保留缓存副本：交给系统安装器时不能删，
+     * 否则对方还没读完文件就被我们清空了。
+     */
+    fun dismiss(keepCache: Boolean = false) {
+        if (!keepCache) ApkResolver.cleanupCache(ctx)
         (ctx as? Activity)?.finish()
     }
 
@@ -227,21 +232,10 @@ private fun InstallDialog(
         controller.load(uris)
     }
 
-    // 安装中不允许用返回键退出：pm 还在跑，退出去只会让用户以为失败了
-    BackHandler(enabled = installing) { }
+    // 只能通过弹窗里的按钮退出：空白点击与返回键都不再关闭
+    BackHandler(enabled = true) { }
 
     Box(Modifier.fillMaxSize()) {
-        // 点空白处取消，和 AlertDialog 一致；安装过程中禁用
-        Box(
-            Modifier
-                .fillMaxSize()
-                .clickable(
-                    enabled = !installing,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { dismiss() }
-        )
-
         Card(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -257,6 +251,10 @@ private fun InstallDialog(
             if (state is InstallState.Loading) {
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 22.dp)) {
                     BusyRow("正在读取安装包…")
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { dismiss() }) { Text("取消") }
+                    }
                 }
                 return@Card
             }
@@ -334,7 +332,7 @@ private fun InstallDialog(
                         }
 
                         is InstallState.Failed -> {
-                            SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss() }
+                            SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss(keepCache = true) }
                             TextButton(onClick = { dismiss() }) { Text("关闭") }
                         }
 
@@ -348,7 +346,7 @@ private fun InstallDialog(
                                 }) { Text("打开") }
                             } else {
                                 if (!state.success) {
-                                    SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss() }
+                                    SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss(keepCache = true) }
                                 }
                                 TextButton(onClick = { dismiss() }) { Text("关闭") }
                             }
