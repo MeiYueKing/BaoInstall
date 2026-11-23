@@ -10,6 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,7 +20,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
@@ -41,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -67,6 +75,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +83,7 @@ import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,10 +92,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +113,10 @@ import bao.omk.installer.ApkResolver
 import bao.omk.installer.Shell
 import bao.omk.ui.theme.BaoTheme
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -672,31 +691,118 @@ private fun AppSettingsPage() {
                 UiPrefs.bump()
             },
         )
+    }
+
+    // 主题色单独成组：和「应用主题」「动画速度」不是一类东西
+    Spacer(Modifier.height(16.dp))
+    Text(
+        "主题色",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+    )
+
+    SettingsCard {
+        // 当前主题色
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color(seedColor)),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("当前主题色", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (dynamicColor) "跟随壁纸" else "#%06X".format(seedColor and 0xFFFFFF),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         HorizontalDivider()
+
         ToggleRow(
             title = "壁纸取色",
-            desc = "关闭后可自己选主题色",
+            desc = "关闭后可自己挑主题色",
             key = Config.DYNAMIC_COLOR,
         )
-        if (!dynamicColor) {
-            HorizontalDivider()
-            ListRow(
-                title = "主题色",
-                trailing = {
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(seedColor)),
-                    )
-                },
-            ) { showPalette = true }
+
+        AnimatedVisibility(
+            visible = !dynamicColor,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column {
+                HorizontalDivider()
+                Column(Modifier.padding(vertical = 14.dp)) {
+                    Text("自定义主题色", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PRESET_COLORS.forEach { argb ->
+                            val picked = argb == seedColor
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .clickable {
+                                        Config.setSeedColor(ctx, argb)
+                                        UiPrefs.bump()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (picked) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // 自定义：进色环
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape,
+                                )
+                                .clickable { showPalette = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = "自定义颜色",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
     if (showPalette) {
-        ColorPaletteDialog(
-            selected = seedColor,
+        ColorWheelDialog(
+            initial = seedColor,
             onSelect = {
                 Config.setSeedColor(ctx, it)
                 UiPrefs.bump()
@@ -719,58 +825,137 @@ private fun AppSettingsPage() {
     }
 }
 
+/**
+ * 色环取色：角度是色相，半径是饱和度，下方滑块调明度。
+ * 比一排色块更接近"颜料盘"的直觉——想把颜色变淡就往圆心拖。
+ */
 @Composable
-private fun ColorPaletteDialog(
-    selected: Int,
+private fun ColorWheelDialog(
+    initial: Int,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val start = remember {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initial, it) }
+    }
+    var hue by remember { mutableFloatStateOf(start[0]) }
+    var saturation by remember { mutableFloatStateOf(start[1].coerceIn(0.08f, 1f)) }
+    var value by remember { mutableFloatStateOf(start[2].coerceIn(0.35f, 1f)) }
+    val picked = Color.hsv(hue, saturation, value)
+
+    fun update(position: Offset, width: Int, height: Int) {
+        val radius = minOf(width, height) / 2f
+        if (radius <= 0f) return
+        val dx = position.x - width / 2f
+        val dy = position.y - height / 2f
+        val distance = hypot(dx, dy).coerceAtMost(radius)
+        saturation = (distance / radius).coerceIn(0.02f, 1f)
+        hue = ((Math.toDegrees(atan2(dy, dx).toDouble()).toFloat() + 360f) % 360f)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("主题色") },
+        title = { Text("自定义颜色") },
         text = {
-            Column {
-                THEME_SEEDS.chunked(4).forEach { rowSeeds ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        rowSeeds.forEach { argb ->
-                            Box(
-                                Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(argb))
-                                    .clickable { onSelect(argb) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (argb == selected) {
-                                    Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier
+                        .size(220.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { update(it, size.width, size.height) }
                         }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { update(it, size.width, size.height) },
+                                onDrag = { change, _ ->
+                                    update(change.position, size.width, size.height)
+                                },
+                            )
+                        },
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val radius = size.minDimension / 2f
+                        drawCircle(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    Color.hsv(0f, 1f, 1f),
+                                    Color.hsv(60f, 1f, 1f),
+                                    Color.hsv(120f, 1f, 1f),
+                                    Color.hsv(180f, 1f, 1f),
+                                    Color.hsv(240f, 1f, 1f),
+                                    Color.hsv(300f, 1f, 1f),
+                                    Color.hsv(360f, 1f, 1f),
+                                )
+                            ),
+                            radius = radius,
+                        )
+                        // 圆心到边缘：白 → 原色，形成饱和度
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                listOf(Color.White, Color.White.copy(alpha = 0f)),
+                                center = center,
+                                radius = radius,
+                            ),
+                            radius = radius,
+                        )
+                        if (value < 1f) {
+                            drawCircle(
+                                Color.Black.copy(alpha = (1f - value) * 0.85f),
+                                radius = radius,
+                            )
+                        }
+                        val angle = Math.toRadians(hue.toDouble())
+                        val point = Offset(
+                            x = center.x + cos(angle).toFloat() * saturation * radius,
+                            y = center.y + sin(angle).toFloat() * saturation * radius,
+                        )
+                        drawCircle(Color.White, radius = 10f, center = point, style = Stroke(3f))
+                        drawCircle(
+                            Color.Black.copy(alpha = 0.35f),
+                            radius = 12f,
+                            center = point,
+                            style = Stroke(1.5f),
+                        )
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(picked),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "#%06X".format(picked.toArgb() and 0xFFFFFF),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Slider(
+                    value = value,
+                    onValueChange = { value = it },
+                    valueRange = 0.35f..1f,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
+            TextButton(onClick = { onSelect(picked.toArgb()) }) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }
 
-/** 可选主题色（关闭壁纸取色后用） */
-private val THEME_SEEDS: List<Int> = listOf(
-    0xFF6750A4L, 0xFF3F51B5L, 0xFF1B6EF3L, 0xFF00838FL,
-    0xFF2E7D32L, 0xFF6D8C1EL, 0xFFB08900L, 0xFFE8710AL,
-    0xFFC62828L, 0xFFC2185BL, 0xFF7B1FA2L, 0xFF546E7AL,
+/** 主题色预设，第 5 个位置留给「自定义」（进色环） */
+private val PRESET_COLORS: List<Int> = listOf(
+    0xFF6750A4L, 0xFF1B6EF3L, 0xFF2E7D32L, 0xFFE8710AL,
 ).map { it.toInt() }
 
 /** 递归统计目录占用；目录不存在按 0 算 */
