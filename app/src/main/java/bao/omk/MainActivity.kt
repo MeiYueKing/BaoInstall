@@ -589,6 +589,7 @@ private fun GeneralPage() {
     var showDialog by remember { mutableStateOf(false) }
     var showInstallerDialog by remember { mutableStateOf(false) }
     var rootCommand by remember { mutableStateOf(Config.rootCommand(ctx)) }
+    var showRestartHint by remember { mutableStateOf(false) }
     val installerMode = remember(UiPrefs.version) { Config.installerMode(ctx) }
     val installerPkg = remember(UiPrefs.version) { Config.installerPackage(ctx) }
     val installerLabel = installerPkg.ifBlank { "自定义包名" }
@@ -598,6 +599,7 @@ private fun GeneralPage() {
             ToggleRow(
                 title = "接管系统安装入口",
                 key = Config.TAKEOVER,
+                onChanged = { showRestartHint = true },
             )
             HorizontalDivider()
             ToggleRow(
@@ -635,6 +637,10 @@ private fun GeneralPage() {
                 summary = rootCommand.ifBlank { "自动检测" },
             ) { showDialog = true }
         }
+    }
+
+    if (showRestartHint) {
+        RestartHintDialog { showRestartHint = false }
     }
 
     if (showInstallerDialog) {
@@ -1158,6 +1164,21 @@ private fun TextInputDialog(
     )
 }
 
+/** 接管入口、放行拦截这两个开关由 system_server 侧生效，必须重启 */
+@Composable
+private fun RestartHintDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("需要重启") },
+        text = {
+            Text("这个开关作用在系统框架进程里，改动要重启手机后才会生效。")
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("知道了") }
+        },
+    )
+}
+
 @Composable
 private fun ListRow(
     title: String,
@@ -1238,7 +1259,12 @@ private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun ToggleRow(title: String, key: String, desc: String? = null) {
+private fun ToggleRow(
+    title: String,
+    key: String,
+    desc: String? = null,
+    onChanged: ((Boolean) -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     var checked by remember { mutableStateOf(Config.bool(ctx, key)) }
     Row(
@@ -1263,6 +1289,7 @@ private fun ToggleRow(title: String, key: String, desc: String? = null) {
                 checked = it
                 Config.setBool(ctx, key, it)
                 UiPrefs.bump()
+                onChanged?.invoke(it)
             },
         )
     }
