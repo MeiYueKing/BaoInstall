@@ -46,10 +46,17 @@ object Config {
 
     private const val INSTALLER_PKG = "installer_pkg"
 
+    /** 壁纸取色（Material You 动态配色） */
+    const val DYNAMIC_COLOR = "dynamic_color"
+
+    /** 关闭动态配色后使用的种子色 */
+    private const val SEED_COLOR = "seed_color"
+
     val DEFAULTS: Map<String, Boolean> = linkedMapOf(
         TAKEOVER to true,
         PASS_INTERCEPT to true,
         DOWNGRADE to true,
+        DYNAMIC_COLOR to true,
     )
 
     fun prefs(ctx: Context): SharedPreferences =
@@ -126,6 +133,12 @@ object Config {
         "system" -> "com.android.packageinstaller"
         "custom" -> installerPackage(ctx).trim().ifEmpty { null }
         else -> null
+    }
+
+    fun seedColor(ctx: Context): Int = prefs(ctx).getInt(SEED_COLOR, 0xFF6750A4.toInt())
+
+    fun setSeedColor(ctx: Context, color: Int) {
+        prefs(ctx).edit().putInt(SEED_COLOR, color).apply()
     }
 
     /** 清空用户改动，回到默认值；保留模块生效时间戳，避免状态卡误报 */}

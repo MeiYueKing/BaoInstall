@@ -18,6 +18,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -120,7 +122,15 @@ class MainActivity : ComponentActivity() {
                     else -> systemDark
                 }
             }
-            BaoTheme(darkTheme = dark) {
+            val dynamicColor = remember(prefsVersion) {
+                Config.bool(activity, Config.DYNAMIC_COLOR)
+            }
+            val seed = remember(prefsVersion) { Color(Config.seedColor(activity)) }
+            BaoTheme(
+                darkTheme = dark,
+                dynamicColor = dynamicColor,
+                seedColor = seed,
+            ) {
                 AppRoot(refreshTick.intValue)
             }
         }
@@ -634,6 +644,9 @@ private fun AppSettingsPage() {
     val speed = remember(UiPrefs.version) { Config.speedMode(ctx) }
     var cacheBytes by remember { mutableStateOf(-1L) }
     var cacheTick by remember { mutableIntStateOf(0) }
+    var showPalette by remember { mutableStateOf(false) }
+    val dynamicColor = remember(UiPrefs.version) { Config.bool(ctx, Config.DYNAMIC_COLOR) }
+    val seedColor = remember(UiPrefs.version) { Config.seedColor(ctx) }
 
     LaunchedEffect(cacheTick) {
         cacheBytes = withContext(Dispatchers.IO) { dirSize(ctx.cacheDir) }
@@ -659,6 +672,38 @@ private fun AppSettingsPage() {
                 UiPrefs.bump()
             },
         )
+        HorizontalDivider()
+        ToggleRow(
+            title = "壁纸取色",
+            desc = "关闭后可自己选主题色",
+            key = Config.DYNAMIC_COLOR,
+        )
+        if (!dynamicColor) {
+            HorizontalDivider()
+            ListRow(
+                title = "主题色",
+                trailing = {
+                    Box(
+                        Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(seedColor)),
+                    )
+                },
+            ) { showPalette = true }
+        }
+    }
+
+    if (showPalette) {
+        ColorPaletteDialog(
+            selected = seedColor,
+            onSelect = {
+                Config.setSeedColor(ctx, it)
+                UiPrefs.bump()
+                showPalette = false
+            },
+            onDismiss = { showPalette = false },
+        )
     }
 
     Spacer(Modifier.height(12.dp))
@@ -673,6 +718,60 @@ private fun AppSettingsPage() {
         }
     }
 }
+
+@Composable
+private fun ColorPaletteDialog(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("主题色") },
+        text = {
+            Column {
+                THEME_SEEDS.chunked(4).forEach { rowSeeds ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        rowSeeds.forEach { argb ->
+                            Box(
+                                Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .clickable { onSelect(argb) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (argb == selected) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+/** 可选主题色（关闭壁纸取色后用） */
+private val THEME_SEEDS: List<Int> = listOf(
+    0xFF6750A4L, 0xFF3F51B5L, 0xFF1B6EF3L, 0xFF00838FL,
+    0xFF2E7D32L, 0xFF6D8C1EL, 0xFFB08900L, 0xFFE8710AL,
+    0xFFC62828L, 0xFFC2185BL, 0xFF7B1FA2L, 0xFF546E7AL,
+).map { it.toInt() }
 
 /** 递归统计目录占用；目录不存在按 0 算 */
 private fun dirSize(dir: File): Long =
@@ -924,6 +1023,7 @@ private fun ToggleRow(title: String, key: String, desc: String? = null) {
             onCheckedChange = {
                 checked = it
                 Config.setBool(ctx, key, it)
+                UiPrefs.bump()
             },
         )
     }

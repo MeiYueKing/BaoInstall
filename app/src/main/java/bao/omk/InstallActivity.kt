@@ -266,9 +266,13 @@ private fun InstallDialog(
             ),
         ) {
             // 读取阶段：内容高度自适应，不需要撑成对话框大小
-            if (state is InstallState.Loading) {
+            if (state is InstallState.Loading || state is InstallState.Cancelling) {
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 22.dp)) {
-                    BusyRow("正在读取安装包…")
+                    if (state is InstallState.Cancelling) {
+                        BusyRow("正在取消安装…")
+                    } else {
+                        BusyRow("正在读取安装包…")
+                    }
                 }
                 return@Card
             }
@@ -280,7 +284,7 @@ private fun InstallDialog(
             ) {
                 Box(Modifier.weight(1f)) {
                     when (state) {
-                        is InstallState.Loading -> Unit
+                        is InstallState.Loading, InstallState.Cancelling -> Unit
 
                         is InstallState.Failed -> Text(
                             state.message,
@@ -305,13 +309,6 @@ private fun InstallDialog(
                             state.meta?.let { Header(it) }
                             Spacer(Modifier.height(14.dp))
                             ProgressBlock(state.progress)
-                        }
-
-                        is InstallState.Cancelling -> Column(Modifier.fillMaxSize()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("正在取消安装…", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(14.dp))
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
 
                         is InstallState.Done -> Column {

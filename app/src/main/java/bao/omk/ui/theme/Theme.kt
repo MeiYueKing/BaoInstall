@@ -9,6 +9,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 private val DarkColorScheme = darkColorScheme(
@@ -38,6 +39,8 @@ fun BaoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     // Dynamic color is available on Android 12+
     dynamicColor: Boolean = true,
+    // 关掉动态取色时使用的种子色
+    seedColor: Color = Color(0xFF6750A4),
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -45,6 +48,8 @@ fun BaoTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+
+        !dynamicColor -> colorSchemeFromSeed(seedColor, darkTheme)
 
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
