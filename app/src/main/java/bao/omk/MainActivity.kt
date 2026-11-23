@@ -78,6 +78,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
@@ -187,6 +189,7 @@ private object UiPrefs {
  * 底部导航 + HorizontalPager，形态参考 KernelSU 管理器的 Material3 实现：
  * 容器色 surfaceContainer，选中项高亮，切页走 pager 动画而不是直接换内容。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppRoot(tick: Int) {
     val motion = LocalMotionMillis.current
@@ -198,36 +201,63 @@ private fun AppRoot(tick: Int) {
     }
     val pagerState = rememberPagerState { destinations.size }
     val scope = rememberCoroutineScope()
+    var settingsRoute by remember { mutableStateOf(SettingsRoute.ROOT) }
+
+    val inSettings = pagerState.currentPage == 1
+    val atRoot = !inSettings || settingsRoute == SettingsRoute.ROOT
+    val title = when {
+        !inSettings -> "BaoInstall"
+        else -> settingsRoute.title
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                destinations.forEachIndexed { index, destination ->
-                    val selected = pagerState.currentPage == index
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            if (!selected) {
-                                scope.launch {
-                                    pagerState.animateScrollToPage(
-                                        index,
-                                        animationSpec = motionTween<Float>(motion),
-                                    )
-                                }
-                            }
-                        },
-                        icon = {
-                            Icon(destination.icon, contentDescription = destination.label)
-                        },
-                        label = {
-                            Text(
-                                destination.label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = {
+                    // 只有二级及以下才给返回箭头
+                    if (inSettings && !atRoot) {
+                        IconButton(onClick = { settingsRoute = SettingsRoute.ROOT }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "返回",
                             )
-                        },
-                    )
+                        }
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            // 导航栏只在一级页面出现，子页面让它彻底消失
+            if (atRoot) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                    destinations.forEachIndexed { index, destination ->
+                        val selected = pagerState.currentPage == index
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                if (!selected) {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(
+                                            index,
+                                            animationSpec = motionTween<Float>(motion),
+                                        )
+                                    }
+                                }
+                            },
+                            icon = {
+                                Icon(destination.icon, contentDescription = destination.label)
+                            },
+                            label = {
+                                Text(
+                                    destination.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -240,11 +270,24 @@ private fun AppRoot(tick: Int) {
         ) { page ->
             when (page) {
                 0 -> HomePage(tick)
-                else -> SettingsPage()
+                else -> SettingsPage(
+                    route = settingsRoute,
+                    onRouteChange = { settingsRoute = it },
+                )
             }
         }
     }
 }
+
+/** 每个层级的标题，同时用于顶栏文案 */
+private val SettingsRoute.title: String
+    get() = when (this) {
+        SettingsRoute.ROOT -> "设置"
+        SettingsRoute.GENERAL -> "通用"
+        SettingsRoute.COLOROS -> "系统适配"
+        SettingsRoute.APP -> "应用设置"
+        SettingsRoute.ABOUT -> "关于"
+    }
 
 @Composable
 private fun HomePage(tick: Int) {
@@ -385,17 +428,21 @@ private fun StatusCard(
     }
 }
 
-private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }/**
+private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }
+
+/**
  * 设置：一级是分组条目（图标 + 标题 + 摘要 + 箭头），点击进二级子页。
  * 结构参考 KernelSU 管理器的 SegmentedList 设计。
  * 子页切换用与主页/设置页一致的滑动 + 淡入动画，时长跟随「动画速度」设置。
  */
 @Composable
-private fun SettingsPage() {
+private fun SettingsPage(
+    route: SettingsRoute,
+    onRouteChange: (SettingsRoute) -> Unit,
+) {
     val motion = LocalMotionMillis.current
-    var route by remember { mutableStateOf(SettingsRoute.ROOT) }
 
-    BackHandler(enabled = route != SettingsRoute.ROOT) { route = SettingsRoute.ROOT }
+    BackHandler(enabled = route != SettingsRoute.ROOT) { onRouteChange(SettingsRoute.ROOT) }
 
     AnimatedContent(
         targetState = route,
@@ -420,17 +467,17 @@ private fun SettingsPage() {
                     ListRow(
                         icon = Icons.Filled.Settings,
                         title = "通用",
-                    ) { route = SettingsRoute.GENERAL }
+                    ) { onRouteChange(SettingsRoute.GENERAL) }
                     HorizontalDivider()
                     ListRow(
                         icon = Icons.Filled.Build,
                         title = "系统适配",
-                    ) { route = SettingsRoute.COLOROS }
+                    ) { onRouteChange(SettingsRoute.COLOROS) }
                     HorizontalDivider()
                     ListRow(
                         icon = Icons.Filled.Create,
                         title = "应用设置",
-                    ) { route = SettingsRoute.APP }
+                    ) { onRouteChange(SettingsRoute.APP) }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -439,22 +486,12 @@ private fun SettingsPage() {
                     ListRow(
                         icon = Icons.Filled.Info,
                         title = "关于",
-                    ) { route = SettingsRoute.ABOUT }
+                    ) { onRouteChange(SettingsRoute.ABOUT) }
                 }
 
                 Spacer(Modifier.height(16.dp))
                 return@Column
             }
-
-            SubHeader(
-                title = when (current) {
-                    SettingsRoute.GENERAL -> "通用"
-                    SettingsRoute.COLOROS -> "系统适配"
-                    SettingsRoute.APP -> "应用设置"
-                    else -> "关于"
-                },
-                onBack = { route = SettingsRoute.ROOT },
-            )
 
             when (current) {
                 SettingsRoute.GENERAL -> GeneralPage()
@@ -1226,21 +1263,6 @@ private fun ListRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun SubHeader(title: String, onBack: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-        }
-        Text(title, style = MaterialTheme.typography.titleLarge)
     }
 }
 
