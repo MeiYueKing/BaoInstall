@@ -60,6 +60,7 @@ import bao.omk.installer.PackageInspector
 import bao.omk.installer.PackageMeta
 import bao.omk.ui.theme.BaoTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -220,7 +221,8 @@ private fun InstallDialog(
     val installing = state is InstallState.Installing
 
     fun dismiss() {
-        // 取消或关闭时，把复制到缓存里的安装包一并删掉，避免残留占空间
+        // 先停掉还在跑的解析/安装协程，否则它可能在删除之后继续往缓存里写
+        scope.cancel()
         ApkResolver.cleanupCache(ctx)
         (ctx as? Activity)?.finish()
     }
