@@ -82,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -105,6 +106,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -113,6 +116,8 @@ import bao.omk.config.Config
 import bao.omk.installer.ApkResolver
 import bao.omk.installer.Shell
 import bao.omk.ui.theme.BaoTheme
+import bao.omk.ui.theme.motionTween
+import bao.omk.ui.theme.LocalMotionMillis
 import kotlinx.coroutines.Dispatchers
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -146,12 +151,17 @@ class MainActivity : ComponentActivity() {
                 Config.bool(activity, Config.DYNAMIC_COLOR)
             }
             val seed = remember(prefsVersion) { Color(Config.seedColor(activity)) }
-            BaoTheme(
-                darkTheme = dark,
-                dynamicColor = dynamicColor,
-                seedColor = seed,
-            ) {
-                AppRoot(refreshTick.intValue)
+            val motionMillis = remember(prefsVersion) {
+                Config.motionDurationMs(activity)
+            }
+            CompositionLocalProvider(LocalMotionMillis provides motionMillis) {
+                BaoTheme(
+                    darkTheme = dark,
+                    dynamicColor = dynamicColor,
+                    seedColor = seed,
+                ) {
+                    AppRoot(refreshTick.intValue)
+                }
             }
         }
     }
@@ -179,6 +189,7 @@ private object UiPrefs {
  */
 @Composable
 private fun AppRoot(tick: Int) {
+    val motion = LocalMotionMillis.current
     val destinations = remember {
         listOf(
             Destination("主页", Icons.Filled.Home),
@@ -187,8 +198,6 @@ private fun AppRoot(tick: Int) {
     }
     val pagerState = rememberPagerState { destinations.size }
     val scope = rememberCoroutineScope()
-    val motionCtx = LocalContext.current
-    val motion = remember(UiPrefs.version) { Config.motionDurationMs(motionCtx) }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -203,7 +212,7 @@ private fun AppRoot(tick: Int) {
                                 scope.launch {
                                     pagerState.animateScrollToPage(
                                         index,
-                                        animationSpec = tween(durationMillis = motion),
+                                        animationSpec = motionTween<Float>(motion),
                                     )
                                 }
                             }
@@ -383,9 +392,8 @@ private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }/**
  */
 @Composable
 private fun SettingsPage() {
+    val motion = LocalMotionMillis.current
     var route by remember { mutableStateOf(SettingsRoute.ROOT) }
-    val motionCtx = LocalContext.current
-    val motion = remember(UiPrefs.version) { Config.motionDurationMs(motionCtx) }
 
     BackHandler(enabled = route != SettingsRoute.ROOT) { route = SettingsRoute.ROOT }
 
@@ -393,8 +401,10 @@ private fun SettingsPage() {
         targetState = route,
         transitionSpec = {
             val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-            (slideInHorizontally(tween(motion)) { it / 6 * dir } + fadeIn(tween(motion))) togetherWith
-                (slideOutHorizontally(tween(motion)) { -it / 6 * dir } + fadeOut(tween(motion)))
+            val slide = motionTween<IntOffset>(motion)
+            val fade = motionTween<Float>(motion)
+            (slideInHorizontally(slide) { it / 6 * dir } + fadeIn(fade)) togetherWith
+                (slideOutHorizontally(slide) { -it / 6 * dir } + fadeOut(fade))
         },
         label = "settings-route",
     ) { current ->
@@ -665,6 +675,7 @@ private fun AppSettingsPage() {
     var cacheBytes by remember { mutableStateOf(-1L) }
     var cacheTick by remember { mutableIntStateOf(0) }
     var showPalette by remember { mutableStateOf(false) }
+    val motion = LocalMotionMillis.current
     val dynamicColor = remember(UiPrefs.version) { Config.bool(ctx, Config.DYNAMIC_COLOR) }
     val seedColor = remember(UiPrefs.version) { Config.seedColor(ctx) }
 
@@ -744,8 +755,8 @@ private fun AppSettingsPage() {
 
         AnimatedVisibility(
             visible = !dynamicColor,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            enter = expandVertically(motionTween<IntSize>(motion)) + fadeIn(motionTween(motion)),
+            exit = shrinkVertically(motionTween<IntSize>(motion)) + fadeOut(motionTween(motion)),
         ) {
             Column {
                 HorizontalDivider()

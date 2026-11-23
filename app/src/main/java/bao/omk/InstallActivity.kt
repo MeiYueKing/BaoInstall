@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import bao.omk.installer.InstallJob
 import bao.omk.installer.InstallProgress
 import bao.omk.installer.PackageInspector
 import bao.omk.installer.PackageMeta
+import bao.omk.ui.theme.LocalMotionMillis
 import bao.omk.ui.theme.BaoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -82,9 +84,12 @@ class InstallActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.setDimAmount(0.5f)
         val uris = collectUris(intent)
+        val motionMillis = Config.motionDurationMs(this)
         setContent {
-            BaoTheme {
-                InstallDialog(uris, uris.firstOrNull(), intent?.type)
+            CompositionLocalProvider(LocalMotionMillis provides motionMillis) {
+                BaoTheme {
+                    InstallDialog(uris, uris.firstOrNull(), intent?.type)
+                }
             }
         }
     }
