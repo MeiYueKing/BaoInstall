@@ -61,6 +61,7 @@ import bao.omk.installer.PackageMeta
 import bao.omk.ui.theme.BaoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -116,6 +117,9 @@ sealed interface InstallState {
         val progress: InstallProgress,
     ) : InstallState
 
+    /** 用户点了取消，正在杀掉 pm 进程并放弃会话 */
+    data object Cancelling : InstallState
+
     data class Done(
         val success: Boolean,
         val message: String,
@@ -151,6 +155,11 @@ private class InstallController(private val ctx: Context) {
     } catch (t: Throwable) {
         state = InstallState.Failed(t.message ?: "无法读取安装包")
         false
+    }
+
+    /** 确认界面点取消：切到「正在取消」，清理由 UI 侧的 LaunchedEffect 完成 */
+    fun beginCancel() {
+        if (state is InstallState.Ready) state = InstallState.Cancelling
     }
 
     suspend fun install() {
@@ -231,6 +240,16 @@ private fun InstallDialog(
         controller.load(uris)
     }
 
+    // 取消流程：先清掉缓存副本，删完就关页面
+    LaunchedEffect(state) {
+        if (state is InstallState.Cancelling) {
+            withContext(Dispatchers.IO) { ApkResolver.cleanupCache(ctx) }
+            // 小包删除太快，「正在取消」会一闪而过，留一点可见时间
+            delay(400)
+            (ctx as? Activity)?.finish()
+        }
+    }
+
     // 只能通过弹窗里的按钮退出：空白点击与返回键都不再关闭
     BackHandler(enabled = true) { }
 
@@ -288,6 +307,13 @@ private fun InstallDialog(
                             ProgressBlock(state.progress)
                         }
 
+                        is InstallState.Cancelling -> Column(Modifier.fillMaxSize()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("正在取消安装…", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(14.dp))
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+
                         is InstallState.Done -> Column {
                             state.meta?.let { Header(it) }
                             Spacer(Modifier.height(12.dp))
@@ -319,7 +345,7 @@ private fun InstallDialog(
                 ) {
                     when (state) {
                         is InstallState.Ready -> {
-                            TextButton(onClick = { dismiss() }) { Text("取消") }
+                            TextButton(onClick = { controller.beginCancel() }) { Text("取消") }
                             Spacer(Modifier.width(4.dp))
                             Button(onClick = { scope.launch { controller.install() } }) {
                                 Text("安装")

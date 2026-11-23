@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import java.io.File
 import bao.omk.config.Config
 import bao.omk.installer.ApkResolver
 import bao.omk.installer.Shell
@@ -631,6 +632,12 @@ private fun AppSettingsPage() {
     val ctx = LocalContext.current
     val theme = remember(UiPrefs.version) { Config.themeMode(ctx) }
     val speed = remember(UiPrefs.version) { Config.speedMode(ctx) }
+    var cacheBytes by remember { mutableStateOf(-1L) }
+    var cacheTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(cacheTick) {
+        cacheBytes = withContext(Dispatchers.IO) { dirSize(ctx.cacheDir) }
+    }
 
     SettingsCard {
         DropdownRow(
@@ -653,6 +660,29 @@ private fun AppSettingsPage() {
             },
         )
     }
+
+    Spacer(Modifier.height(12.dp))
+
+    SettingsCard {
+        ListRow(
+            title = "清理缓存",
+            summary = if (cacheBytes < 0) "计算中…" else formatBytes(cacheBytes),
+        ) {
+            ApkResolver.cleanupCache(ctx)
+            cacheTick++
+        }
+    }
+}
+
+/** 递归统计目录占用；目录不存在按 0 算 */
+private fun dirSize(dir: File): Long =
+    if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format("%.1f GB", bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024)
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 /** 点击整行，在行下方弹出下拉菜单（不是居中对话框） */
