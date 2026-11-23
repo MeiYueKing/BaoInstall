@@ -11,6 +11,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.AnimatedContent
@@ -23,6 +27,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
@@ -41,8 +47,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +93,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -174,8 +179,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Destination(val label: String, val icon: ImageVector)
-
 /** 主题/动画速度改动后，靠这个版本号触发整棵树重组，避免重建 Activity */
 private object UiPrefs {
     var version by mutableIntStateOf(0)
@@ -186,39 +189,58 @@ private object UiPrefs {
 }
 
 /**
- * 底部导航 + HorizontalPager，形态参考 KernelSU 管理器的 Material3 实现：
+ * 底部导航 + 路由栈，形态参考 KernelSU 管理器：一级页挂底部导航，
  * 容器色 surfaceContainer，选中项高亮，切页走 pager 动画而不是直接换内容。
  */
+/** 一级页（主页/设置）与二级页平级存在，靠栈决定返回 */
+private sealed class Route(val title: String, val topLevel: Boolean = false) {
+    data object Home : Route("BaoInstall", topLevel = true)
+    data object Settings : Route("设置", topLevel = true)
+    data object General : Route("通用")
+    data object ColorOS : Route("系统适配")
+    data object AppSettings : Route("应用设置")
+    data object About : Route("关于")
+
+    val level: Int get() = if (topLevel) 0 else 1
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppRoot(tick: Int) {
     val motion = LocalMotionMillis.current
-    val destinations = remember {
-        listOf(
-            Destination("主页", Icons.Filled.Home),
-            Destination("设置", Icons.Filled.Settings),
-        )
-    }
-    val pagerState = rememberPagerState { destinations.size }
-    val scope = rememberCoroutineScope()
-    var settingsRoute by remember { mutableStateOf(SettingsRoute.ROOT) }
+    val stack = remember { mutableStateListOf<Route>(Route.Home) }
+    val current = stack.last()
 
-    val inSettings = pagerState.currentPage == 1
-    val atRoot = !inSettings || settingsRoute == SettingsRoute.ROOT
-    val title = when {
-        !inSettings -> "BaoInstall"
-        else -> settingsRoute.title
+    fun go(route: Route) {
+        if (route.topLevel) {
+            stack.clear()
+            stack.add(route)
+        } else {
+            stack.add(route)
+        }
     }
+
+    fun back() {
+        if (stack.size > 1) stack.removeAt(stack.lastIndex)
+    }
+
+    // 只有二级页才拦返回键，一级页交回系统
+    BackHandler(enabled = !current.topLevel) { back() }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(current.title) },
                 navigationIcon = {
-                    // 只有二级及以下才给返回箭头
-                    if (inSettings && !atRoot) {
-                        IconButton(onClick = { settingsRoute = SettingsRoute.ROOT }) {
+                    AnimatedVisibility(
+                        visible = !current.topLevel,
+                        enter = expandHorizontally(motionTween<IntSize>(motion)) +
+                            fadeIn(motionTween(motion)),
+                        exit = shrinkHorizontally(motionTween<IntSize>(motion)) +
+                            fadeOut(motionTween(motion)),
+                    ) {
+                        IconButton(onClick = { back() }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "返回",
@@ -229,65 +251,163 @@ private fun AppRoot(tick: Int) {
             )
         },
         bottomBar = {
-            // 导航栏只在一级页面出现，子页面让它彻底消失
-            if (atRoot) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                    destinations.forEachIndexed { index, destination ->
-                        val selected = pagerState.currentPage == index
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    scope.launch {
-                                        pagerState.animateScrollToPage(
-                                            index,
-                                            animationSpec = motionTween<Float>(motion),
-                                        )
-                                    }
-                                }
-                            },
-                            icon = {
-                                Icon(destination.icon, contentDescription = destination.label)
-                            },
-                            label = {
-                                Text(
-                                    destination.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
+            // 关键：外框高度固定为导航栏高度，导航只在框内滑进滑出。
+            // 如果让它参与布局（有/无），Scaffold 的 innerPadding 会随之变化，
+            // 内容就会被"顶"上去，表现出来就是抖动。
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(80.dp),
+            ) {
+                AnimatedVisibility(
+                    visible = current.topLevel,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(motionTween(motion)) { it } +
+                        fadeIn(motionTween(motion)),
+                    exit = slideOutVertically(motionTween(motion)) { it } +
+                        fadeOut(motionTween(motion)),
+                ) {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        listOf(
+                            Route.Home to Icons.Filled.Home,
+                            Route.Settings to Icons.Filled.Settings,
+                        ).forEach { (route, icon) ->
+                            val selected = current == route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { if (!selected) go(route) },
+                                icon = { Icon(icon, contentDescription = route.title) },
+                                label = {
+                                    Text(
+                                        if (route == Route.Home) "主页" else "设置",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
         },
     ) { padding ->
-        HorizontalPager(
-            state = pagerState,
+        AnimatedContent(
+            targetState = current,
+            transitionSpec = {
+                val fade = motionTween<Float>(motion)
+                val slide = motionTween<IntOffset>(motion)
+                if (targetState.topLevel != initialState.topLevel) {
+                    // 一级之间切换：不滑动，避免"跨页"错觉
+                    fadeIn(fade) togetherWith fadeOut(fade)
+                } else {
+                    val dir = if (targetState.level > initialState.level) 1 else -1
+                    (slideInHorizontally(slide) { it / 6 * dir } + fadeIn(fade)) togetherWith
+                        (slideOutHorizontally(slide) { -it / 6 * dir } + fadeOut(fade))
+                }
+            },
+            label = "route",
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize(),
-        ) { page ->
-            when (page) {
-                0 -> HomePage(tick)
-                else -> SettingsPage(
-                    route = settingsRoute,
-                    onRouteChange = { settingsRoute = it },
-                )
+        ) { route ->
+            when (route) {
+                Route.Home -> HomePage(tick)
+                Route.Settings -> SettingsRoot { go(it) }
+                Route.General -> SubPage(onBack = { back() }) { GeneralPage() }
+                Route.ColorOS -> SubPage(onBack = { back() }) { ColorOSPage() }
+                Route.AppSettings -> SubPage(onBack = { back() }) { AppSettingsPage() }
+                Route.About -> SubPage(onBack = { back() }) { AboutPage() }
             }
         }
     }
 }
 
-/** 每个层级的标题，同时用于顶栏文案 */
-private val SettingsRoute.title: String
-    get() = when (this) {
-        SettingsRoute.ROOT -> "设置"
-        SettingsRoute.GENERAL -> "通用"
-        SettingsRoute.COLOROS -> "系统适配"
-        SettingsRoute.APP -> "应用设置"
-        SettingsRoute.ABOUT -> "关于"
+/** 设置一级页：只有分组条目 */
+@Composable
+private fun SettingsRoot(onOpen: (Route) -> Unit) {
+    SubPage(onBack = {}) {
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            ListRow(
+                icon = Icons.Filled.Settings,
+                title = "通用",
+            ) { onOpen(Route.General) }
+            HorizontalDivider()
+            ListRow(
+                icon = Icons.Filled.Build,
+                title = "系统适配",
+            ) { onOpen(Route.ColorOS) }
+            HorizontalDivider()
+            ListRow(
+                icon = Icons.Filled.Create,
+                title = "应用设置",
+            ) { onOpen(Route.AppSettings) }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SettingsCard {
+            ListRow(
+                icon = Icons.Filled.Info,
+                title = "关于",
+            ) { onOpen(Route.About) }
+        }
+
+        Spacer(Modifier.height(16.dp))
     }
+}
+
+@Composable
+private fun ColorOSPage() {
+    var showRestartHint by remember { mutableStateOf(false) }
+
+    SettingsCard {
+        ToggleRow(
+            title = "放行 ColorOS 安装拦截",
+            desc = "跳过 ColorOS「登录 OPPO 账号才能继续安装」这一拦截。非 ColorOS 机型可关闭，不影响使用。",
+            key = Config.PASS_INTERCEPT,
+            onChanged = { showRestartHint = true },
+        )
+    }
+
+    if (showRestartHint) {
+        RestartHintDialog { showRestartHint = false }
+    }
+}
+
+/**
+ * 二级页外壳：统一内边距与滚动，并支持右滑返回
+ * （右滑是"回上一级"，不是切换一级页）
+ */
+@Composable
+private fun SubPage(
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val backThreshold = with(LocalDensity.current) { 72.dp.toPx() }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onHorizontalDrag = { _, delta ->
+                        dragAccum = (dragAccum + delta).coerceAtLeast(0f)
+                    },
+                    onDragEnd = {
+                        if (dragAccum > backThreshold) onBack()
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f },
+                )
+            }
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        content = content,
+    )
+}
 
 @Composable
 private fun HomePage(tick: Int) {
@@ -423,90 +543,6 @@ private fun StatusCard(
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-            }
-        }
-    }
-}
-
-private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }
-
-/**
- * 设置：一级是分组条目（图标 + 标题 + 摘要 + 箭头），点击进二级子页。
- * 结构参考 KernelSU 管理器的 SegmentedList 设计。
- * 子页切换用与主页/设置页一致的滑动 + 淡入动画，时长跟随「动画速度」设置。
- */
-@Composable
-private fun SettingsPage(
-    route: SettingsRoute,
-    onRouteChange: (SettingsRoute) -> Unit,
-) {
-    val motion = LocalMotionMillis.current
-
-    BackHandler(enabled = route != SettingsRoute.ROOT) { onRouteChange(SettingsRoute.ROOT) }
-
-    AnimatedContent(
-        targetState = route,
-        transitionSpec = {
-            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-            val slide = motionTween<IntOffset>(motion)
-            val fade = motionTween<Float>(motion)
-            (slideInHorizontally(slide) { it / 6 * dir } + fadeIn(fade)) togetherWith
-                (slideOutHorizontally(slide) { -it / 6 * dir } + fadeOut(fade))
-        },
-        label = "settings-route",
-    ) { current ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            if (current == SettingsRoute.ROOT) {
-                Spacer(Modifier.height(8.dp))
-                SettingsCard {
-                    ListRow(
-                        icon = Icons.Filled.Settings,
-                        title = "通用",
-                    ) { onRouteChange(SettingsRoute.GENERAL) }
-                    HorizontalDivider()
-                    ListRow(
-                        icon = Icons.Filled.Build,
-                        title = "系统适配",
-                    ) { onRouteChange(SettingsRoute.COLOROS) }
-                    HorizontalDivider()
-                    ListRow(
-                        icon = Icons.Filled.Create,
-                        title = "应用设置",
-                    ) { onRouteChange(SettingsRoute.APP) }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                SettingsCard {
-                    ListRow(
-                        icon = Icons.Filled.Info,
-                        title = "关于",
-                    ) { onRouteChange(SettingsRoute.ABOUT) }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                return@Column
-            }
-
-            when (current) {
-                SettingsRoute.GENERAL -> GeneralPage()
-
-                SettingsRoute.COLOROS -> SettingsCard {
-                    ToggleRow(
-                        title = "放行 ColorOS 安装拦截",
-                        desc = "跳过 ColorOS「登录 OPPO 账号才能继续安装」这一拦截。非 ColorOS 机型可关闭，不影响使用。",
-                        key = Config.PASS_INTERCEPT,
-                    )
-                }
-
-                SettingsRoute.APP -> AppSettingsPage()
-
-                else -> AboutPage()
             }
         }
     }
