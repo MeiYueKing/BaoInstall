@@ -24,6 +24,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -714,7 +715,13 @@ private fun AppSettingsPage() {
                 Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color(seedColor)),
+                    .background(
+                        if (dynamicColor) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color(seedColor)
+                        }
+                    ),
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -746,7 +753,9 @@ private fun AppSettingsPage() {
                     Text("自定义主题色", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -841,6 +850,7 @@ private fun ColorWheelDialog(
     var hue by remember { mutableFloatStateOf(start[0]) }
     var saturation by remember { mutableFloatStateOf(start[1].coerceIn(0.08f, 1f)) }
     var value by remember { mutableFloatStateOf(start[2].coerceIn(0.35f, 1f)) }
+    var showHexInput by remember { mutableStateOf(false) }
     val picked = Color.hsv(hue, saturation, value)
 
     fun update(position: Offset, width: Int, height: Int) {
@@ -933,6 +943,10 @@ private fun ColorWheelDialog(
                         "#%06X".format(picked.toArgb() and 0xFFFFFF),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // 长按色值手动输入，省得在色环上一点点找
+                        modifier = Modifier.pointerInput(Unit) {
+                            detectTapGestures(onLongPress = { showHexInput = true })
+                        },
                     )
                 }
 
@@ -951,11 +965,40 @@ private fun ColorWheelDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+
+    if (showHexInput) {
+        TextInputDialog(
+            title = "输入颜色代码",
+            description = "支持 #RRGGBB 或 RRGGBB",
+            initial = "#%06X".format(picked.toArgb() and 0xFFFFFF),
+            placeholder = "#6750A4",
+            onDismiss = { showHexInput = false },
+            onConfirm = { input ->
+                parseHexColor(input)?.let { argb ->
+                    val hsv = FloatArray(3)
+                    android.graphics.Color.colorToHSV(argb, hsv)
+                    hue = hsv[0]
+                    saturation = hsv[1].coerceIn(0.02f, 1f)
+                    value = hsv[2].coerceIn(0.05f, 1f)
+                }
+                showHexInput = false
+            },
+        )
+    }
+}
+
+/** 解析 #RRGGBB / RRGGBB，非法输入返回 null */
+private fun parseHexColor(input: String): Int? {
+    val clean = input.trim().removePrefix("#")
+    if (clean.length != 6) return null
+    val rgb = clean.toLongOrNull(16) ?: return null
+    return (0xFF000000L or rgb).toInt()
 }
 
 /** 主题色预设，第 5 个位置留给「自定义」（进色环） */
 private val PRESET_COLORS: List<Int> = listOf(
-    0xFF6750A4L, 0xFF1B6EF3L, 0xFF2E7D32L, 0xFFE8710AL,
+    0xFF6750A4L, 0xFF1B6EF3L, 0xFF00838FL, 0xFF2E7D32L,
+    0xFFE8710AL, 0xFFC62828L,
 ).map { it.toInt() }
 
 /** 递归统计目录占用；目录不存在按 0 算 */
