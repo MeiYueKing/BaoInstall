@@ -2,6 +2,7 @@ package bao.omk.installer
 
 import android.content.Context
 import android.os.SystemClock
+import bao.omk.config.Config
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,9 +36,12 @@ class RootAuthorizer {
         }
 
         val total = job.files.sumOf { it.length() }
+        val installer = Config.effectiveInstaller(ctx)
         val createCmd = buildString {
             append("pm install-create -r")
             if (job.downgrade) append(" -d")
+            // 安装源伪装：让「应用信息 → 安装来源」显示成指定包名
+            if (installer != null) append(" -i ").append(Shell.quote(installer))
             append(" --user ").append(job.userId)
             append(" -S ").append(total)
         }

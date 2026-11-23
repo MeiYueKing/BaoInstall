@@ -41,6 +41,11 @@ object Config {
     /** 动画速度：fast / normal / slow */
     private const val SPEED = "speed"
 
+    /** 安装源伪装：none / play / system / custom */
+    private const val INSTALLER_MODE = "installer_mode"
+
+    private const val INSTALLER_PKG = "installer_pkg"
+
     val DEFAULTS: Map<String, Boolean> = linkedMapOf(
         TAKEOVER to true,
         PASS_INTERCEPT to true,
@@ -98,6 +103,29 @@ object Config {
         "fast" -> 120
         "slow" -> 420
         else -> 240
+    }
+
+
+    fun installerMode(ctx: Context): String =
+        prefs(ctx).getString(INSTALLER_MODE, "none") ?: "none"
+
+    fun setInstallerMode(ctx: Context, value: String) {
+        prefs(ctx).edit().putString(INSTALLER_MODE, value).apply()
+    }
+
+    fun installerPackage(ctx: Context): String =
+        prefs(ctx).getString(INSTALLER_PKG, "") ?: ""
+
+    fun setInstallerPackage(ctx: Context, value: String) {
+        prefs(ctx).edit().putString(INSTALLER_PKG, value).apply()
+    }
+
+    /** 传给 pm install-create -i 的包名；null 表示不伪装 */
+    fun effectiveInstaller(ctx: Context): String? = when (installerMode(ctx)) {
+        "play" -> "com.android.vending"
+        "system" -> "com.android.packageinstaller"
+        "custom" -> installerPackage(ctx).trim().ifEmpty { null }
+        else -> null
     }
 
     /** 清空用户改动，回到默认值；保留模块生效时间戳，避免状态卡误报 */}

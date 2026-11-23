@@ -345,9 +345,7 @@ private fun StatusCard(
     }
 }
 
-private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }
-
-/**
+private enum class SettingsRoute { ROOT, GENERAL, COLOROS, APP, ABOUT }/**
  * 设置：一级是分组条目（图标 + 标题 + 摘要 + 箭头），点击进二级子页。
  * 结构参考 KernelSU 管理器的 SegmentedList 设计。
  * 子页切换用与主页/设置页一致的滑动 + 淡入动画，时长跟随「动画速度」设置。
@@ -548,7 +546,11 @@ private fun openUrl(ctx: Context, url: String) {
 private fun GeneralPage() {
     val ctx = LocalContext.current
     var showDialog by remember { mutableStateOf(false) }
+    var showInstallerDialog by remember { mutableStateOf(false) }
     var rootCommand by remember { mutableStateOf(Config.rootCommand(ctx)) }
+    val installerMode = remember(UiPrefs.version) { Config.installerMode(ctx) }
+    val installerPkg = remember(UiPrefs.version) { Config.installerPackage(ctx) }
+    val installerLabel = installerPkg.ifBlank { "自定义包名" }
 
     Column {
         SettingsCard {
@@ -566,12 +568,48 @@ private fun GeneralPage() {
         Spacer(Modifier.height(12.dp))
 
         SettingsCard {
+            DropdownRow(
+                title = "安装源伪装",
+                selected = installerMode,
+                options = listOf(
+                    "none" to "不伪装",
+                    "play" to "Google Play",
+                    "system" to "系统安装器",
+                    "custom" to installerLabel,
+                ),
+                onSelect = { value ->
+                    Config.setInstallerMode(ctx, value)
+                    UiPrefs.bump()
+                    if (value == "custom") showInstallerDialog = true
+                },
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SettingsCard {
             ListRow(
                 icon = Icons.Filled.Lock,
                 title = "Root 命令",
                 summary = rootCommand.ifBlank { "自动检测" },
             ) { showDialog = true }
         }
+    }
+
+    if (showInstallerDialog) {
+        TextInputDialog(
+            title = "自定义安装源",
+            description = "填安装器包名，例如 com.android.vending。留空表示不伪装。",
+            initial = Config.installerPackage(ctx),
+            placeholder = "com.example.installer",
+            onDismiss = { showInstallerDialog = false },
+            onConfirm = { value ->
+                Config.setInstallerPackage(ctx, value)
+                Config.setInstallerMode(ctx, if (value.isBlank()) "none" else "custom")
+                UiPrefs.bump()
+                showInstallerDialog = false
+            },
+        )
     }
 
     if (showDialog) {
@@ -700,15 +738,35 @@ private fun RootCommandDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
+    TextInputDialog(
+        title = "Root 命令",
+        description = "留空则自动探测（su、/system/bin/su 等）。某些 ROM 需要 suu -c 这类自定义前缀。",
+        initial = initial,
+        placeholder = "例如：suu -c",
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+    )
+}
+
+/** 单行文本输入弹窗，Root 命令与自定义安装源共用 */
+@Composable
+private fun TextInputDialog(
+    title: String,
+    description: String,
+    initial: String,
+    placeholder: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
     var text by remember { mutableStateOf(initial) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Root 命令") },
+        title = { Text(title) },
         text = {
             Column {
                 Text(
-                    "留空则自动探测（su、/system/bin/su 等）。某些 ROM 需要 suu -c 这类自定义前缀。",
+                    description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -716,7 +774,7 @@ private fun RootCommandDialog(
                     value = text,
                     onValueChange = { text = it },
                     singleLine = true,
-                    placeholder = { Text("例如：suu -c") },
+                    placeholder = { Text(placeholder) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp),

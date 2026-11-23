@@ -80,11 +80,9 @@ class InstallActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.setDimAmount(0.5f)
         val uris = collectUris(intent)
-        val primary = uris.firstOrNull()
-        val mime = intent?.type
         setContent {
             BaoTheme {
-                InstallDialog(uris, primary, mime)
+                InstallDialog(uris, uris.firstOrNull(), intent?.type)
             }
         }
     }
@@ -209,7 +207,11 @@ private fun systemInstallerIntent(ctx: Context, uri: Uri, mime: String?): Intent
 }
 
 @Composable
-private fun InstallDialog(uris: List<Uri>, primaryUri: Uri?, mimeType: String?) {
+private fun InstallDialog(
+    uris: List<Uri>,
+    primaryUri: Uri?,
+    mimeType: String?,
+) {
     val ctx = LocalContext.current
     val controller = remember { InstallController(ctx) }
     val scope = rememberCoroutineScope()
