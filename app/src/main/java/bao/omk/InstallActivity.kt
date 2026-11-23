@@ -219,12 +219,9 @@ private fun InstallDialog(
     val state = controller.state
     val installing = state is InstallState.Installing
 
-    /**
-     * [keepCache] 为 true 时保留缓存副本：交给系统安装器时不能删，
-     * 否则对方还没读完文件就被我们清空了。
-     */
-    fun dismiss(keepCache: Boolean = false) {
-        if (!keepCache) ApkResolver.cleanupCache(ctx)
+    fun dismiss() {
+        // 取消或关闭时，把复制到缓存里的安装包一并删掉，避免残留占空间
+        ApkResolver.cleanupCache(ctx)
         (ctx as? Activity)?.finish()
     }
 
@@ -251,10 +248,6 @@ private fun InstallDialog(
             if (state is InstallState.Loading) {
                 Column(Modifier.padding(horizontal = 24.dp, vertical = 22.dp)) {
                     BusyRow("正在读取安装包…")
-                    Spacer(Modifier.height(4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { dismiss() }) { Text("取消") }
-                    }
                 }
                 return@Card
             }
@@ -332,7 +325,7 @@ private fun InstallDialog(
                         }
 
                         is InstallState.Failed -> {
-                            SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss(keepCache = true) }
+                            SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss() }
                             TextButton(onClick = { dismiss() }) { Text("关闭") }
                         }
 
@@ -346,7 +339,7 @@ private fun InstallDialog(
                                 }) { Text("打开") }
                             } else {
                                 if (!state.success) {
-                                    SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss(keepCache = true) }
+                                    SystemInstallerButton(ctx, primaryUri, mimeType) { dismiss() }
                                 }
                                 TextButton(onClick = { dismiss() }) { Text("关闭") }
                             }
