@@ -68,6 +68,11 @@ class InstallLiveService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_DISMISS -> {
+                stopEverything()
+                return START_NOT_STICKY
+            }
+
             ACTION_CANCEL -> {
                 cancelInstall()
                 return START_NOT_STICKY
@@ -150,7 +155,7 @@ class InstallLiveService : Service() {
     }
 
     private fun cancellingNotification(): Notification =
-        baseBuilder("正在取消安装…", "清理已复制的安装包")
+        baseBuilder("正在取消安装…", "正在取消安装")
             .setStyle(
                 Notification.ProgressStyle()
                     .setProgressIndeterminate(true)
@@ -177,7 +182,7 @@ class InstallLiveService : Service() {
 
     private fun baseBuilder(title: String, text: String? = null): Notification.Builder {
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_install)
+            .setSmallIcon(R.drawable.ic_stat_blank)
             .setContentTitle(title)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
@@ -187,7 +192,7 @@ class InstallLiveService : Service() {
     }
 
     private fun readingNotification(): Notification =
-        baseBuilder("正在读取安装包…", "复制到本地缓存后才能安装")
+        baseBuilder("正在读取安装包…", "正在读取安装包")
             .setStyle(
                 Notification.ProgressStyle()
                     .setProgressIndeterminate(true)
@@ -215,7 +220,6 @@ class InstallLiveService : Service() {
             .setShortCriticalText("待确认")
             .addAction(action("安装", ACTION_INSTALL, 1))
             .addAction(action("取消", ACTION_CANCEL, 2))
-            .setContentIntent(openAppPendingIntent())
             .build()
     }
 
@@ -259,10 +263,8 @@ class InstallLiveService : Service() {
             )
             .setRequestPromotedOngoing(true)
             .setShortCriticalText("已安装")
-        launchIntent()?.let {
-            b.setContentIntent(it)
-            b.addAction(Notification.Action.Builder(null, "打开", it).build())
-        }
+        launchIntent()?.let { b.addAction(Notification.Action.Builder(null, "打开", it).build()) }
+        b.addAction(action("关闭", ACTION_DISMISS, 4))
         return b.build()
     }
 
@@ -286,8 +288,6 @@ class InstallLiveService : Service() {
         )
         return Notification.Action.Builder(null, title, pending).build()
     }
-
-    private fun openAppPendingIntent(): PendingIntent? = launchIntent()
 
     /** 安装成功后「打开」的目标 */
     private fun launchIntent(): PendingIntent? {
@@ -352,6 +352,7 @@ class InstallLiveService : Service() {
 
         private const val ACTION_INSTALL = "bao.omk.action.LIVE_INSTALL"
         private const val ACTION_CANCEL = "bao.omk.action.LIVE_CANCEL"
+        private const val ACTION_DISMISS = "bao.omk.action.LIVE_DISMISS"
 
         private const val MIME = "application/vnd.android.package-archive"
 
