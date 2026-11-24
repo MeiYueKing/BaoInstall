@@ -17,6 +17,7 @@ import bao.omk.config.Config
 import bao.omk.installer.ApkResolver
 import bao.omk.installer.InstallEngine
 import bao.omk.installer.InstallJob
+import bao.omk.installer.InstallOutcome
 import bao.omk.installer.InstallProgress
 import bao.omk.installer.PackageInspector
 import bao.omk.installer.PackageMeta
@@ -128,127 +129,68 @@ class InstallLiveService : Service() {
     }
 
     /**
-     * 安装交给脱离进程的 root 脚本，应用只轮询状态。
+     * 安装本身走已验证的阻塞式 su（弹窗模式用的就是它，没出过问题）。
      *
-     * ColorOS 会把本应用冻进 cgroup（cgroup.freeze=1）：这种情况下应用里任何
-     * "等 pm 跑完"的代码都会停住。脚本用 setsid 出去，不归这个 cgroup 管；
-     * 同时脚本每 2 秒把本应用的 freeze 写回 0，让通知还能继续刷新。
+     * 之前把 pm 放进 setsid 出去的子 shell，install-write 会报
+     * "Failed transaction (2147483646)"（系统 API 事务被拒），所以不再那么做。
+     * 冻结问题换成另一种解法：单独起一个 root 看门狗，每秒把本应用的
+     * cgroup.freeze 写回 0。看门狗在 root cgroup 里，不受应用冻结影响。
      */
     private suspend fun doInstall() {
         notify(installingNotification(InstallProgress(InstallProgress.Stage.WRITING)))
+        startFreezeWatchdog()
         val outcome = try {
-            runDetachedInstall()
-        } catch (t: Throwable) {
-            false to (t.message ?: "安装失败")
-        }
-        ApkResolver.cleanupCache(this)
-        if (outcome.first) showSuccess() else showFailure(outcome.second)
-    }
-
-    /** @return 是否成功 + 失败原因 */
-    private suspend fun runDetachedInstall(): Pair<Boolean, String> {
-        val targets = files
-        if (targets.isEmpty()) return false to "没有可安装的文件"
-
-        val total = targets.sumOf { it.length() }
-        // 每次安装用独立文件：残留脚本互相覆盖会让状态和日志变成乱码
-        val outDir = getExternalFilesDir(null) ?: cacheDir
-        val runTag = System.currentTimeMillis().toString().takeLast(6)
-        val statusFile = File(outDir, "install_$runTag.status")
-        val logFile = File(outDir, "install_$runTag.log")
-        statusFile.writeText("START")
-        logFile.writeText("")
-
-        val qLog = Shell.quote(logFile.absolutePath)
-        val qSt = Shell.quote(statusFile.absolutePath)
-        val installer = Config.effectiveInstaller(this)
-        val downgrade = Config.bool(this, Config.DOWNGRADE)
-
-        val createOpts = buildString {
-            append("-r")
-            if (downgrade) append(" -d")
-            if (installer != null) append(" -i ").append(installer)
-            append(" --user 0 -S ").append(total)
-        }
-        val uid = applicationInfo.uid
-
-        val script = buildString {
-            append("ST=").append(qSt).append("\n")
-            append("LOG=").append(qLog).append("\n")
-            // 装的过程中持续解除本应用的 cgroup 冻结，否则通知/轮询会一起停
-            append("UNFREEZE=").append(uid).append("\n")
-            // 只针对确认存在的那个 cgroup 文件；整条命令丢进子 shell 并把 stderr 掐掉，
-            // 否则每条 "can't create ..." 都会写进日志、污染失败原因
-            append("( while ! grep -q DONE \"\$ST\" 2>/dev/null; do ")
-            append("( echo 0 > /sys/fs/cgroup/apps/uid_").append(uid)
-            append("/cgroup.freeze ) 2>/dev/null; sleep 1; done ) &\n")
-            append("sid=\$(pm install-create ").append(createOpts)
-            append(" 2>&1 | tee -a \"\$LOG\" | awk -F'[][]' '{print \$2}')\n")
-            append("if [ -z \"\$sid\" ]; then echo CREATEFAIL >> \"\$ST\"; exit 0; fi\n")
-            append("echo WRITE >> \"\$ST\"\n")
-            targets.forEachIndexed { index, file ->
-                val name = if (index == 0) "base" else "split_$index"
-                append("pm install-write -S ").append(file.length())
-                append(" \"\$sid\" ").append(name).append(" ").append(Shell.quote(file.absolutePath))
-                append(" >> \"\$LOG\" 2>&1 || { pm install-abandon \"\$sid\" >/dev/null 2>&1; ")
-                append("echo WRITEFAIL >> \"\$ST\"; exit 0; }\n")
-            }
-            append("echo COMMIT >> \"\$ST\"\n")
-            append("pm install-commit \"\$sid\" >> \"\$LOG\" 2>&1\n")
-            append("echo DONE >> \"\$ST\"\n")
-        }
-
-        // 先把上一次可能还活着的脚本清掉，否则两个 pm 会互相抢包服务
-        Shell.su(this, "pkill -f BAOLIVE_MARKER >/dev/null 2>&1; true")
-
-        val marked = "BAOLIVE_MARKER=1\n" + script
-        val launched = Shell.suDetached(this, marked, logFile.absolutePath)
-        if (!launched.ok && launched.merged.isNotBlank()) {
-            return false to launched.merged
-        }
-
-        var lastStatus = ""
-        var changedAt = SystemClock.elapsedRealtime()
-        while (true) {
-            delay(800)
-            val text = runCatching { statusFile.readText() }.getOrDefault("")
-            if (text != lastStatus) {
-                lastStatus = text
-                changedAt = SystemClock.elapsedRealtime()
-            }
-            when {
-                text.contains("CREATEFAIL") -> return false to tailOf(logFile).ifBlank { "创建安装会话失败" }
-                text.contains("WRITEFAIL") -> return false to tailOf(logFile).ifBlank { "写入安装包失败" }
-                text.contains("DONE") -> {
-                    val log = runCatching { logFile.readText() }.getOrDefault("")
-                    return if (log.contains("Success")) {
-                        true to "安装成功"
-                    } else {
-                        false to tailOf(logFile).ifBlank { "安装失败" }
-                    }
+            val job = InstallJob(
+                files = files,
+                packageName = meta?.packageName,
+                downgrade = Config.bool(this, Config.DOWNGRADE),
+            )
+            InstallEngine.install(this, job) { progress ->
+                val key = "${progress.stage}-${progress.writtenSplits}/${progress.totalSplits}-${progress.fraction}"
+                if (key != lastProgressKey) {
+                    lastProgressKey = key
+                    notify(installingNotification(progress))
                 }
-
-                text.contains("COMMIT") -> notify(
-                    installingNotification(
-                        InstallProgress(
-                            InstallProgress.Stage.COMMITTING,
-                            total,
-                            total,
-                            targets.size,
-                            targets.size,
-                        )
-                    )
-                )
             }
-            if (SystemClock.elapsedRealtime() - changedAt > 15 * 60 * 1000L) {
-                return false to "安装超时（15 分钟无进展）"
-            }
+        } catch (t: Throwable) {
+            InstallOutcome(false, t.message ?: "安装失败", "root", 0)
+        } finally {
+            stopFreezeWatchdog()
         }
+
+        ApkResolver.cleanupCache(this)
+        if (outcome.success) showSuccess() else showFailure(outcome.message)
     }
 
-    private fun tailOf(file: File): String = runCatching {
-        file.readLines().filter { it.isNotBlank() }.takeLast(3).joinToString(" · ").trim()
-    }.getOrDefault("")
+    /**
+     * 冻结看门狗：每秒 `echo 0 > cgroup.freeze`。
+     * 它自己跑在 root cgroup（0::/），应用被冻结时它照常运行，
+     * 从而让应用的协程和通知一直活着。
+     */
+    private var watchdogFlag: File? = null
+
+    private fun startFreezeWatchdog() {
+        if (watchdogFlag?.exists() == false) return
+        val flag = File(cacheDir, "freeze_watchdog.stop")
+        flag.delete()
+        watchdogFlag = flag
+        // 先清掉之前残留的旧看门狗/旧脚本（它们的循环不会自己退）
+        Shell.su(this, "pkill -f 'cgroup.freeze' >/dev/null 2>&1; true")
+        val uid = applicationInfo.uid
+        val script = buildString {
+            append("i=0\n")
+            append("while [ \$i -lt 1800 ]; do ")
+            append("[ -f ").append(Shell.quote(flag.absolutePath)).append(" ] && exit 0; ")
+            append("( echo 0 > /sys/fs/cgroup/apps/uid_").append(uid).append("/cgroup.freeze ) 2>/dev/null; ")
+            append("sleep 1; i=\$((i+1)); done")
+        }
+        Shell.suDetached(this, script, "/dev/null")
+    }
+
+    private fun stopFreezeWatchdog() {
+        runCatching { watchdogFlag?.createNewFile() }
+        watchdogFlag = null
+    }
 
     private fun cancelInstall() {
         // 先明确告诉用户"正在取消"，大包删除要几秒，不能静默消失
