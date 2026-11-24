@@ -81,9 +81,20 @@ class InstallActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val uris = collectUris(intent)
+
+        // 流体云模式：把 Uri 交给前台服务，界面立刻退出
+        val liveMode = Config.installUi(this) == "live" &&
+            InstallLiveService.isAvailable() &&
+            InstallLiveService.notificationsAllowed(this)
+        if (liveMode) {
+            InstallLiveService.start(this, uris)
+            finish()
+            return
+        }
+
         enableEdgeToEdge()
         window.setDimAmount(0.5f)
-        val uris = collectUris(intent)
         val motionMillis = Config.motionDurationMs(this)
         setContent {
             CompositionLocalProvider(LocalMotionMillis provides motionMillis) {

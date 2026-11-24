@@ -46,6 +46,9 @@ object Config {
 
     private const val INSTALLER_PKG = "installer_pkg"
 
+    /** 安装方式：dialog（弹窗）/ live（流体云） */
+    private const val INSTALL_UI = "install_ui"
+
     /** 壁纸取色（Material You 动态配色） */
     const val DYNAMIC_COLOR = "dynamic_color"
 
@@ -133,6 +136,13 @@ object Config {
         "system" -> "com.android.packageinstaller"
         "custom" -> installerPackage(ctx).trim().ifEmpty { null }
         else -> null
+    }
+
+    fun installUi(ctx: Context): String =
+        prefs(ctx).getString(INSTALL_UI, "dialog") ?: "dialog"
+
+    fun setInstallUi(ctx: Context, value: String) {
+        prefs(ctx).edit().putString(INSTALL_UI, value).apply()
     }
 
     fun seedColor(ctx: Context): Int = prefs(ctx).getInt(SEED_COLOR, 0xFF6750A4.toInt())

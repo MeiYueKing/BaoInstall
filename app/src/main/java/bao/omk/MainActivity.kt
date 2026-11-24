@@ -3,6 +3,7 @@ package bao.omk
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -116,6 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import java.io.File
@@ -373,6 +375,7 @@ private fun ColorOSPage() {
     if (showRestartHint) {
         RestartHintDialog { showRestartHint = false }
     }
+
 }
 
 /**
@@ -663,6 +666,13 @@ private fun GeneralPage() {
     var showInstallerDialog by remember { mutableStateOf(false) }
     var rootCommand by remember { mutableStateOf(Config.rootCommand(ctx)) }
     var showRestartHint by remember { mutableStateOf(false) }
+    var installUi by remember(UiPrefs.version) { mutableStateOf(Config.installUi(ctx)) }
+    val liveSupported = remember { InstallLiveService.isAvailable() }
+    val canPromote = remember(UiPrefs.version) { InstallLiveService.canPromote(ctx) }
+    var showPromoteHint by remember { mutableStateOf(false) }
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     val installerMode = remember(UiPrefs.version) { Config.installerMode(ctx) }
     val installerPkg = remember(UiPrefs.version) { Config.installerPackage(ctx) }
     val installerLabel = installerPkg.ifBlank { "自定义包名" }
@@ -679,6 +689,24 @@ private fun GeneralPage() {
                 title = "允许降级安装",
                 key = Config.DOWNGRADE,
             )
+            // 设备不支持流体云（非 Android 16 / 系统未开放 Live Updates）时整项不出现
+            if (liveSupported) {
+                HorizontalDivider()
+                DropdownRow(
+                    title = "安装方式",
+                    selected = installUi,
+                    options = listOf("dialog" to "弹窗", "live" to "流体云"),
+                    onSelect = { value ->
+                        Config.setInstallUi(ctx, value)
+                        installUi = value
+                        UiPrefs.bump()
+                        if (value == "live") {
+                            requestNotificationPermission(ctx, notifLauncher)
+                            if (!InstallLiveService.canPromote(ctx)) showPromoteHint = true
+                        }
+                    },
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -714,6 +742,22 @@ private fun GeneralPage() {
 
     if (showRestartHint) {
         RestartHintDialog { showRestartHint = false }
+    }
+
+    if (showPromoteHint) {
+        AlertDialog(
+            onDismissRequest = { showPromoteHint = false },
+            title = { Text("流体云未获系统授权") },
+            text = {
+                Text(
+                    "系统还没有允许本应用发布流体云通知，安装时进度会以普通常驻通知展示。" +
+                        "可以去「系统设置 → 通知 → BaoInstall」里打开实时通知/流体云权限后再使用。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showPromoteHint = false }) { Text("知道了") }
+            },
+        )
     }
 
     if (showInstallerDialog) {
@@ -1235,6 +1279,19 @@ private fun TextInputDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+/** 流体云依赖通知，切到该模式时申请一次 */
+private fun requestNotificationPermission(
+    ctx: android.content.Context,
+    launcher: androidx.activity.result.ActivityResultLauncher<String>,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val granted = ContextCompat.checkSelfPermission(
+        ctx,
+        android.Manifest.permission.POST_NOTIFICATIONS,
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    if (!granted) launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
 }
 
 /** 接管入口、放行拦截这两个开关由 system_server 侧生效，必须重启 */
