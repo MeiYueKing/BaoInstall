@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -668,11 +669,18 @@ private fun GeneralPage() {
     var showRestartHint by remember { mutableStateOf(false) }
     var installUi by remember(UiPrefs.version) { mutableStateOf(Config.installUi(ctx)) }
     val liveSupported = remember { InstallLiveService.isAvailable() }
-    val canPromote = remember(UiPrefs.version) { InstallLiveService.canPromote(ctx) }
-    var showPromoteHint by remember { mutableStateOf(false) }
     val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // 系统仍不放行时用 Toast 说明，不弹虚拟弹窗
+        if (!InstallLiveService.canPromote(ctx)) {
+            Toast.makeText(
+                ctx,
+                "系统未授予流体云权限，安装进度将以普通通知展示",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
     val installerMode = remember(UiPrefs.version) { Config.installerMode(ctx) }
     val installerPkg = remember(UiPrefs.version) { Config.installerPackage(ctx) }
     val installerLabel = installerPkg.ifBlank { "自定义包名" }
@@ -700,10 +708,7 @@ private fun GeneralPage() {
                         Config.setInstallUi(ctx, value)
                         installUi = value
                         UiPrefs.bump()
-                        if (value == "live") {
-                            requestNotificationPermission(ctx, notifLauncher)
-                            if (!InstallLiveService.canPromote(ctx)) showPromoteHint = true
-                        }
+                        if (value == "live") requestLivePermissions(ctx, notifLauncher)
                     },
                 )
             }
@@ -744,21 +749,6 @@ private fun GeneralPage() {
         RestartHintDialog { showRestartHint = false }
     }
 
-    if (showPromoteHint) {
-        AlertDialog(
-            onDismissRequest = { showPromoteHint = false },
-            title = { Text("流体云未获系统授权") },
-            text = {
-                Text(
-                    "系统还没有允许本应用发布流体云通知，安装时进度会以普通常驻通知展示。" +
-                        "可以去「系统设置 → 通知 → BaoInstall」里打开实时通知/流体云权限后再使用。",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showPromoteHint = false }) { Text("知道了") }
-            },
-        )
-    }
 
     if (showInstallerDialog) {
         TextInputDialog(
@@ -1281,17 +1271,24 @@ private fun TextInputDialog(
     )
 }
 
-/** 流体云依赖通知，切到该模式时申请一次 */
-private fun requestNotificationPermission(
+/** 流体云需要的权限：通知 + 提升为实时通知（后者是 Android 16 新增的运行时权限） */
+private fun requestLivePermissions(
     ctx: android.content.Context,
-    launcher: androidx.activity.result.ActivityResultLauncher<String>,
+    launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>,
 ) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-    val granted = ContextCompat.checkSelfPermission(
-        ctx,
-        android.Manifest.permission.POST_NOTIFICATIONS,
-    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-    if (!granted) launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    val required = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            add("android.permission.POST_PROMOTED_NOTIFICATIONS")
+        }
+    }
+    val missing = required.filter {
+        ContextCompat.checkSelfPermission(ctx, it) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    if (missing.isNotEmpty()) launcher.launch(missing.toTypedArray())
 }
 
 /** 接管入口、放行拦截这两个开关由 system_server 侧生效，必须重启 */

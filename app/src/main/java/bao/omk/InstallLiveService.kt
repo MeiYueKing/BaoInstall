@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -44,6 +45,11 @@ class InstallLiveService : Service() {
     private var files: List<File> = emptyList()
     private var meta: PackageMeta? = null
     private var installing = false
+
+    /** 图标解码一次就够，别在每次进度刷新时重做 */
+    private var iconBitmap: Bitmap? = null
+    /** 进度没变化就不重复发通知 */
+    private var lastProgressKey: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -102,14 +108,18 @@ class InstallLiveService : Service() {
     }
 
     private suspend fun runInstall() {
-        notify(installingNotification(0))
+        notify(installingNotification(InstallProgress(InstallProgress.Stage.WRITING)))
         val job = InstallJob(
             files = files,
             packageName = meta?.packageName,
             downgrade = Config.bool(this, Config.DOWNGRADE),
         )
         val outcome = InstallEngine.install(this, job) { progress ->
-            notify(installingNotification(percentOf(progress)))
+            val key = "${progress.stage}-${progress.writtenSplits}/${progress.totalSplits}-${progress.fraction}"
+            if (key != lastProgressKey) {
+                lastProgressKey = key
+                notify(installingNotification(progress))
+            }
         }
         ApkResolver.cleanupCache(this)
 
@@ -126,17 +136,6 @@ class InstallLiveService : Service() {
             ApkResolver.cleanupCache(this@InstallLiveService)
             stopEverything()
         }
-    }
-
-    private fun percentOf(progress: InstallProgress): Int = when (progress.stage) {
-        InstallProgress.Stage.WRITING ->
-            if (progress.totalBytes > 0) {
-                (progress.writtenBytes * 100 / progress.totalBytes).toInt()
-            } else {
-                0
-            }
-
-        InstallProgress.Stage.COMMITTING -> 100
     }
 
     private suspend fun showSuccess() {
@@ -162,9 +161,7 @@ class InstallLiveService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
         if (text != null) builder.setContentText(text)
-        meta?.icon?.let {
-            runCatching { builder.setLargeIcon(it.toBitmap(96, 96)) }
-        }
+        largeIcon()?.let { builder.setLargeIcon(it) }
         return builder
     }
 
@@ -199,17 +196,32 @@ class InstallLiveService : Service() {
             .build()
     }
 
-    private fun installingNotification(percent: Int): Notification {
+    /** 文案与进度和弹窗模式完全一致：写入 → 正在写入 x/y；commit → 正在安装… */
+    private fun installingNotification(progress: InstallProgress): Notification {
         val label = meta?.label ?: "应用"
-        return baseBuilder("正在安装「$label」", "$percent%")
-            .setStyle(
-                Notification.ProgressStyle()
-                    .setProgress(percent.coerceIn(0, 100))
-                    .setStyledByProgress(true),
-            )
+        val text = when {
+            progress.stage == InstallProgress.Stage.COMMITTING -> "正在安装…"
+            progress.totalSplits > 1 -> "正在写入 ${progress.writtenSplits}/${progress.totalSplits}"
+            else -> "正在写入…"
+        }
+        val percent = progress.fraction?.let { (it * 100).toInt() }
+        val style = Notification.ProgressStyle().setStyledByProgress(true)
+        if (percent != null) {
+            style.setProgress(percent.coerceIn(0, 100))
+        } else {
+            style.setProgressIndeterminate(true)
+        }
+        return baseBuilder("正在安装「$label」", text)
+            .setStyle(style)
             .setRequestPromotedOngoing(true)
-            .setShortCriticalText("安装中")
             .build()
+    }
+
+    private fun largeIcon(): Bitmap? {
+        iconBitmap?.let { return it }
+        val bitmap = meta?.icon?.let { runCatching { it.toBitmap(96, 96) }.getOrNull() }
+        iconBitmap = bitmap
+        return bitmap
     }
 
     private fun successNotification(): Notification {
