@@ -151,10 +151,11 @@ class InstallLiveService : Service() {
         if (targets.isEmpty()) return false to "没有可安装的文件"
 
         val total = targets.sumOf { it.length() }
-        // 放到外部私有目录：出问题时可以用文件管理器直接翻看
+        // 每次安装用独立文件：残留脚本互相覆盖会让状态和日志变成乱码
         val outDir = getExternalFilesDir(null) ?: cacheDir
-        val statusFile = File(outDir, "live_install.status")
-        val logFile = File(outDir, "live_install.log")
+        val runTag = System.currentTimeMillis().toString().takeLast(6)
+        val statusFile = File(outDir, "install_$runTag.status")
+        val logFile = File(outDir, "install_$runTag.log")
         statusFile.writeText("START")
         logFile.writeText("")
 
@@ -197,7 +198,11 @@ class InstallLiveService : Service() {
             append("echo DONE >> \"\$ST\"\n")
         }
 
-        val launched = Shell.suDetached(this, script, logFile.absolutePath)
+        // 先把上一次可能还活着的脚本清掉，否则两个 pm 会互相抢包服务
+        Shell.su(this, "pkill -f BAOLIVE_MARKER >/dev/null 2>&1; true")
+
+        val marked = "BAOLIVE_MARKER=1\n" + script
+        val launched = Shell.suDetached(this, marked, logFile.absolutePath)
         if (!launched.ok && launched.merged.isNotBlank()) {
             return false to launched.merged
         }
