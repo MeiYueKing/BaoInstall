@@ -20,6 +20,8 @@ import bao.omk.installer.InstallJob
 import bao.omk.installer.InstallProgress
 import bao.omk.installer.PackageInspector
 import bao.omk.installer.PackageMeta
+import android.os.SystemClock
+import bao.omk.installer.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -125,24 +127,123 @@ class InstallLiveService : Service() {
         }
     }
 
+    /**
+     * 安装交给脱离进程的 root 脚本，应用只轮询状态。
+     *
+     * ColorOS 会把本应用冻进 cgroup（cgroup.freeze=1）：这种情况下应用里任何
+     * "等 pm 跑完"的代码都会停住。脚本用 setsid 出去，不归这个 cgroup 管；
+     * 同时脚本每 2 秒把本应用的 freeze 写回 0，让通知还能继续刷新。
+     */
     private suspend fun doInstall() {
         notify(installingNotification(InstallProgress(InstallProgress.Stage.WRITING)))
-        val job = InstallJob(
-            files = files,
-            packageName = meta?.packageName,
-            downgrade = Config.bool(this, Config.DOWNGRADE),
-        )
-        val outcome = InstallEngine.install(this, job) { progress ->
-            val key = "${progress.stage}-${progress.writtenSplits}/${progress.totalSplits}-${progress.fraction}"
-            if (key != lastProgressKey) {
-                lastProgressKey = key
-                notify(installingNotification(progress))
-            }
+        val outcome = try {
+            runDetachedInstall()
+        } catch (t: Throwable) {
+            false to (t.message ?: "安装失败")
         }
         ApkResolver.cleanupCache(this)
-
-        if (outcome.success) showSuccess() else showFailure(outcome.message)
+        if (outcome.first) showSuccess() else showFailure(outcome.second)
     }
+
+    /** @return 是否成功 + 失败原因 */
+    private suspend fun runDetachedInstall(): Pair<Boolean, String> {
+        val targets = files
+        if (targets.isEmpty()) return false to "没有可安装的文件"
+
+        val total = targets.sumOf { it.length() }
+        // 放到外部私有目录：出问题时可以用文件管理器直接翻看
+        val outDir = getExternalFilesDir(null) ?: cacheDir
+        val statusFile = File(outDir, "live_install.status")
+        val logFile = File(outDir, "live_install.log")
+        statusFile.writeText("START")
+        logFile.writeText("")
+
+        val qLog = Shell.quote(logFile.absolutePath)
+        val qSt = Shell.quote(statusFile.absolutePath)
+        val installer = Config.effectiveInstaller(this)
+        val downgrade = Config.bool(this, Config.DOWNGRADE)
+
+        val createOpts = buildString {
+            append("-r")
+            if (downgrade) append(" -d")
+            if (installer != null) append(" -i ").append(installer)
+            append(" --user 0 -S ").append(total)
+        }
+        val uid = applicationInfo.uid
+
+        val script = buildString {
+            append("ST=").append(qSt).append("\n")
+            append("LOG=").append(qLog).append("\n")
+            // 装的过程中持续解除本应用的 cgroup 冻结，否则通知/轮询会一起停
+            append("UNFREEZE=").append(uid).append("\n")
+            append("( while ! grep -q DONE \"\$ST\" 2>/dev/null; do ")
+            append("for f in /sys/fs/cgroup/apps/uid_").append(uid).append("/cgroup.freeze ")
+            append("/sys/fs/cgroup/uid_").append(uid).append("/cgroup.freeze; do ")
+            append("if [ -w \"\$f\" ]; then echo 0 > \"\$f\" 2>/dev/null && echo UNFREEZE_OK@\"\$f\" >> \"\$ST\"; ")
+            append("else echo UNFREEZE_DENIED@\"\$f\" >> \"\$ST\"; fi; done; sleep 2; done ) &\n")
+            append("sid=\$(pm install-create ").append(createOpts)
+            append(" 2>&1 | tee -a \"\$LOG\" | awk -F'[][]' '{print \$2}')\n")
+            append("if [ -z \"\$sid\" ]; then echo CREATEFAIL >> \"\$ST\"; exit 0; fi\n")
+            append("echo WRITE >> \"\$ST\"\n")
+            targets.forEachIndexed { index, file ->
+                val name = if (index == 0) "base" else "split_$index"
+                append("pm install-write -S ").append(file.length())
+                append(" \"\$sid\" ").append(name).append(" ").append(Shell.quote(file.absolutePath))
+                append(" >> \"\$LOG\" 2>&1 || { pm install-abandon \"\$sid\" >/dev/null 2>&1; ")
+                append("echo WRITEFAIL >> \"\$ST\"; exit 0; }\n")
+            }
+            append("echo COMMIT >> \"\$ST\"\n")
+            append("pm install-commit \"\$sid\" >> \"\$LOG\" 2>&1\n")
+            append("echo DONE >> \"\$ST\"\n")
+        }
+
+        val launched = Shell.suDetached(this, script, logFile.absolutePath)
+        if (!launched.ok && launched.merged.isNotBlank()) {
+            return false to launched.merged
+        }
+
+        var lastStatus = ""
+        var changedAt = SystemClock.elapsedRealtime()
+        while (true) {
+            delay(800)
+            val text = runCatching { statusFile.readText() }.getOrDefault("")
+            if (text != lastStatus) {
+                lastStatus = text
+                changedAt = SystemClock.elapsedRealtime()
+            }
+            when {
+                text.contains("CREATEFAIL") -> return false to tailOf(logFile).ifBlank { "创建安装会话失败" }
+                text.contains("WRITEFAIL") -> return false to tailOf(logFile).ifBlank { "写入安装包失败" }
+                text.contains("DONE") -> {
+                    val log = runCatching { logFile.readText() }.getOrDefault("")
+                    return if (log.contains("Success")) {
+                        true to "安装成功"
+                    } else {
+                        false to tailOf(logFile).ifBlank { "安装失败" }
+                    }
+                }
+
+                text.contains("COMMIT") -> notify(
+                    installingNotification(
+                        InstallProgress(
+                            InstallProgress.Stage.COMMITTING,
+                            total,
+                            total,
+                            targets.size,
+                            targets.size,
+                        )
+                    )
+                )
+            }
+            if (SystemClock.elapsedRealtime() - changedAt > 15 * 60 * 1000L) {
+                return false to "安装超时（15 分钟无进展）"
+            }
+        }
+    }
+
+    private fun tailOf(file: File): String = runCatching {
+        file.readLines().filter { it.isNotBlank() }.takeLast(3).joinToString(" · ").trim()
+    }.getOrDefault("")
 
     private fun cancelInstall() {
         // 先明确告诉用户"正在取消"，大包删除要几秒，不能静默消失

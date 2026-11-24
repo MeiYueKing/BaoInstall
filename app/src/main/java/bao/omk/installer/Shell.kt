@@ -103,5 +103,22 @@ object Shell {
         Result(-1, "", t.message ?: "命令执行失败")
     }
 
+
+    /**
+     * 以 root 启动一个脱离本进程的脚本，立即返回。
+     *
+     * ColorOS 会把本应用整个 uid 的 cgroup 冻结（cgroup.freeze=1），
+     * 冻结后应用里等待 pm 的线程和 pm 子进程一起停摆。脚本用 setsid 脱离会话，
+     * 由 init 接管，安装能在应用被冻结的情况下继续跑完。
+     */
+    fun suDetached(ctx: Context, script: String, logPath: String): Result {
+        if (!hasRoot(ctx)) return Result(-1, "", "未获得 Root 权限")
+        val launcher = prefix ?: return Result(-1, "", "未获得 Root 权限")
+        val wrapped = "nohup setsid sh -c " + quote(script) +
+            " > " + quote(logPath) + " 2>&1 < /dev/null &"
+        val argv = if (launcher.isEmpty()) listOf("sh", "-c", wrapped) else launcher + wrapped
+        return exec(argv)
+    }
+
     fun quote(path: String): String = "'" + path.replace("'", "'\\''") + "'"
 }
