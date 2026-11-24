@@ -371,11 +371,18 @@ class InstallLiveService : Service() {
 
     private fun failureNotification(reason: String): Notification {
         val label = meta?.label ?: "应用"
+        // 失败也要走胶囊：promoted + ongoing + ProgressStyle 三个都留着，
+        // 只给一个「关闭」，否则用户没法把这条常驻通知去掉
         return baseBuilder("$label 安装失败", reason)
-            .setOngoing(false)
-            .setAutoCancel(true)
+            .setOngoing(true)
+            .setStyle(
+                Notification.ProgressStyle()
+                    .setProgress(0)
+                    .setStyledByProgress(true),
+            )
+            .setRequestPromotedOngoing(true)
             .setShortCriticalText("安装失败")
-            .setStyle(Notification.BigTextStyle().bigText(reason))
+            .addAction(action("关闭", ACTION_DISMISS, 5))
             .build()
     }
 
