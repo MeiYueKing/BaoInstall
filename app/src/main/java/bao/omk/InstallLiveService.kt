@@ -93,21 +93,34 @@ class InstallLiveService : Service() {
     // ---------- 流程 ----------
 
     private suspend fun prepare(uris: List<Uri>) {
-        val resolved = withContext(Dispatchers.IO) {
-            ApkResolver.resolve(this@InstallLiveService, uris)
+        try {
+            val resolved = withContext(Dispatchers.IO) {
+                ApkResolver.resolve(this@InstallLiveService, uris)
+            }
+            if (resolved.isEmpty()) {
+                showFailure("没有解析到可安装的 APK")
+                return
+            }
+            files = resolved
+            meta = withContext(Dispatchers.IO) {
+                PackageInspector.inspect(this@InstallLiveService, resolved.first(), resolved.size)
+            }
+            notify(confirmNotification())
+        } catch (t: Throwable) {
+            // 读不到文件（比如 scoped storage 限制）不能把进程带崩
+            showFailure(t.message ?: "无法读取安装包")
         }
-        if (resolved.isEmpty()) {
-            showFailure("没有解析到可安装的 APK")
-            return
-        }
-        files = resolved
-        meta = withContext(Dispatchers.IO) {
-            PackageInspector.inspect(this@InstallLiveService, resolved.first(), resolved.size)
-        }
-        notify(confirmNotification())
     }
 
     private suspend fun runInstall() {
+        try {
+            doInstall()
+        } catch (t: Throwable) {
+            showFailure(t.message ?: "安装失败")
+        }
+    }
+
+    private suspend fun doInstall() {
         notify(installingNotification(InstallProgress(InstallProgress.Stage.WRITING)))
         val job = InstallJob(
             files = files,
@@ -123,32 +136,40 @@ class InstallLiveService : Service() {
         }
         ApkResolver.cleanupCache(this)
 
-        if (outcome.success) {
-            showSuccess()
-        } else {
-            showFailure(outcome.message)
-        }
+        if (outcome.success) showSuccess() else showFailure(outcome.message)
     }
 
     private fun cancelInstall() {
-        // 还没开始装：直接清缓存走人
+        // 先明确告诉用户"正在取消"，大包删除要几秒，不能静默消失
+        notify(cancellingNotification())
         scope.launch {
-            ApkResolver.cleanupCache(this@InstallLiveService)
+            withContext(Dispatchers.IO) { ApkResolver.cleanupCache(this@InstallLiveService) }
+            delay(400)
             stopEverything()
         }
     }
 
+    private fun cancellingNotification(): Notification =
+        baseBuilder("正在取消安装…", "清理已复制的安装包")
+            .setStyle(
+                Notification.ProgressStyle()
+                    .setProgressIndeterminate(true)
+                    .setStyledByProgress(true),
+            )
+            .setRequestPromotedOngoing(true)
+            .setShortCriticalText("取消中")
+            .build()
+
     private suspend fun showSuccess() {
+        // 结果仍在胶囊里显示：保持 promoted + ongoing，5 秒后再收
         notify(successNotification())
-        // 用户 5 秒内没点「打开」就收起，别一直占着通知栏
         delay(5_000)
         stopEverything()
     }
 
     private fun showFailure(reason: String) {
-        notify(failureNotification(reason))
-        // 通知留着，但不该继续占着前台服务
-        stopForeground(STOP_FOREGROUND_DETACH)
+        notifyResult(failureNotification(reason))
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -166,13 +187,14 @@ class InstallLiveService : Service() {
     }
 
     private fun readingNotification(): Notification =
-        baseBuilder("正在读取安装包…")
+        baseBuilder("正在读取安装包…", "复制到本地缓存后才能安装")
             .setStyle(
                 Notification.ProgressStyle()
                     .setProgressIndeterminate(true)
                     .setStyledByProgress(true),
             )
             .setRequestPromotedOngoing(true)
+            .setShortCriticalText("读取中")
             .build()
 
     private fun confirmNotification(): Notification {
@@ -190,6 +212,7 @@ class InstallLiveService : Service() {
                     .setStyledByProgress(true),
             )
             .setRequestPromotedOngoing(true)
+            .setShortCriticalText("待确认")
             .addAction(action("安装", ACTION_INSTALL, 1))
             .addAction(action("取消", ACTION_CANCEL, 2))
             .setContentIntent(openAppPendingIntent())
@@ -214,6 +237,7 @@ class InstallLiveService : Service() {
         return baseBuilder("正在安装「$label」", text)
             .setStyle(style)
             .setRequestPromotedOngoing(true)
+            .setShortCriticalText("安装中")
             .build()
     }
 
@@ -227,9 +251,18 @@ class InstallLiveService : Service() {
     private fun successNotification(): Notification {
         val label = meta?.label ?: "应用"
         val b = baseBuilder("$label 安装成功", "点击打开")
+            .setOngoing(true)
+            .setStyle(
+                Notification.ProgressStyle()
+                    .setProgress(100)
+                    .setStyledByProgress(true),
+            )
+            .setRequestPromotedOngoing(true)
             .setShortCriticalText("已安装")
-            .setAutoCancel(true)
-        launchIntent()?.let { b.setContentIntent(it) }
+        launchIntent()?.let {
+            b.setContentIntent(it)
+            b.addAction(Notification.Action.Builder(null, "打开", it).build())
+        }
         return b.build()
     }
 
@@ -238,6 +271,7 @@ class InstallLiveService : Service() {
         return baseBuilder("$label 安装失败", reason)
             .setOngoing(false)
             .setAutoCancel(true)
+            .setShortCriticalText("安装失败")
             .setStyle(Notification.BigTextStyle().bigText(reason))
             .build()
     }
@@ -270,6 +304,12 @@ class InstallLiveService : Service() {
 
     private fun notify(notification: Notification) {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+    }
+
+    /** 结果通知单独一个 id，不和前台服务的通知捆绑 */
+    private fun notifyResult(notification: Notification) {
+        getSystemService(NotificationManager::class.java)
+            .notify(RESULT_NOTIFICATION_ID, notification)
     }
 
     private fun stopEverything() {
@@ -308,6 +348,7 @@ class InstallLiveService : Service() {
     companion object {
         private const val CHANNEL_ID = "install_live"
         private const val NOTIFICATION_ID = 2001
+        private const val RESULT_NOTIFICATION_ID = 2002
 
         private const val ACTION_INSTALL = "bao.omk.action.LIVE_INSTALL"
         private const val ACTION_CANCEL = "bao.omk.action.LIVE_CANCEL"
