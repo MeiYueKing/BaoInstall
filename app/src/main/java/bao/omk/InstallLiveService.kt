@@ -422,7 +422,11 @@ class InstallLiveService : Service() {
 
     private fun stopEverything() {
         stopForeground(STOP_FOREGROUND_REMOVE)
-        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+        // 结果通知是独立 id，也要一起收掉，否则点「关闭」只关了前台那条
+        getSystemService(NotificationManager::class.java).apply {
+            cancel(NOTIFICATION_ID)
+            cancel(RESULT_NOTIFICATION_ID)
+        }
         stopSelf()
     }
 
