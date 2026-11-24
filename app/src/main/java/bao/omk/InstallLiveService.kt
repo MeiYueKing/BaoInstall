@@ -176,11 +176,11 @@ class InstallLiveService : Service() {
             append("LOG=").append(qLog).append("\n")
             // 装的过程中持续解除本应用的 cgroup 冻结，否则通知/轮询会一起停
             append("UNFREEZE=").append(uid).append("\n")
+            // 只针对确认存在的那个 cgroup 文件；整条命令丢进子 shell 并把 stderr 掐掉，
+            // 否则每条 "can't create ..." 都会写进日志、污染失败原因
             append("( while ! grep -q DONE \"\$ST\" 2>/dev/null; do ")
-            append("for f in /sys/fs/cgroup/apps/uid_").append(uid).append("/cgroup.freeze ")
-            append("/sys/fs/cgroup/uid_").append(uid).append("/cgroup.freeze; do ")
-            append("if [ -w \"\$f\" ]; then echo 0 > \"\$f\" 2>/dev/null && echo UNFREEZE_OK@\"\$f\" >> \"\$ST\"; ")
-            append("else echo UNFREEZE_DENIED@\"\$f\" >> \"\$ST\"; fi; done; sleep 2; done ) &\n")
+            append("( echo 0 > /sys/fs/cgroup/apps/uid_").append(uid)
+            append("/cgroup.freeze ) 2>/dev/null; sleep 1; done ) &\n")
             append("sid=\$(pm install-create ").append(createOpts)
             append(" 2>&1 | tee -a \"\$LOG\" | awk -F'[][]' '{print \$2}')\n")
             append("if [ -z \"\$sid\" ]; then echo CREATEFAIL >> \"\$ST\"; exit 0; fi\n")
