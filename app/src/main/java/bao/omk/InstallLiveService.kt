@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.widget.Toast
 import androidx.core.graphics.drawable.toBitmap
 import bao.omk.config.Config
 import bao.omk.installer.ApkResolver
@@ -64,10 +65,9 @@ class InstallLiveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_INSTALL -> {
-                if (!installing && files.isNotEmpty()) {
-                    installing = true
-                    scope.launch { runInstall() }
-                }
+                if (installing || files.isEmpty()) return START_NOT_STICKY
+                installing = true
+                scope.launch { runInstall() }
                 return START_NOT_STICKY
             }
 
@@ -81,6 +81,15 @@ class InstallLiveService : Service() {
                 return START_NOT_STICKY
             }
         }
+
+        // 同一时刻只允许一个任务：上一单还在装就直接告知，不要覆盖它的状态
+        if (installing) {
+            Toast.makeText(this, "已有安装任务在进行中", Toast.LENGTH_SHORT).show()
+            return START_NOT_STICKY
+        }
+        // 上一单的 files / meta / 图标 / 进度必须清干净，
+        // 否则新任务会沿用旧包的信息（典型表现：通知里图标还是上一个应用）
+        resetTask()
 
         // 首次进入：先满足前台服务契约，再读包
         startForeground(NOTIFICATION_ID, readingNotification())
@@ -123,8 +132,14 @@ class InstallLiveService : Service() {
     private suspend fun runInstall() {
         try {
             doInstall()
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            // 服务被回收/任务被覆盖时协程会被取消，这不是安装失败，
+            // 不要因此弹一条 "Job was cancelled"，也不要把状态卡死在 installing
+            throw c
         } catch (t: Throwable) {
-            showFailure(t.message ?: "安装失败")
+            showFailure(describeFailure(t))
+        } finally {
+            installing = false
         }
     }
 
@@ -152,13 +167,16 @@ class InstallLiveService : Service() {
                     notify(installingNotification(progress))
                 }
             }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (t: Throwable) {
-            InstallOutcome(false, t.message ?: "安装失败", "root", 0)
+            InstallOutcome(false, describeFailure(t), "root", 0)
         } finally {
             stopFreezeWatchdog()
         }
 
         ApkResolver.cleanupCache(this)
+        recordLastInstall(outcome)
         if (outcome.success) showSuccess() else showFailure(outcome.message)
     }
 
@@ -179,8 +197,10 @@ class InstallLiveService : Service() {
         val uid = applicationInfo.uid
         val script = buildString {
             append("i=0\n")
-            append("while [ \$i -lt 1800 ]; do ")
+            append("while [ \$i -lt 900 ]; do ")
             append("[ -f ").append(Shell.quote(flag.absolutePath)).append(" ] && exit 0; ")
+            // 应用进程不在了就没必要继续解冻
+            append("[ -d /proc/").append(android.os.Process.myPid()).append(" ] || exit 0; ")
             append("( echo 0 > /sys/fs/cgroup/apps/uid_").append(uid).append("/cgroup.freeze ) 2>/dev/null; ")
             append("sleep 1; i=\$((i+1)); done")
         }
@@ -199,6 +219,7 @@ class InstallLiveService : Service() {
             withContext(Dispatchers.IO) { ApkResolver.cleanupCache(this@InstallLiveService) }
             delay(400)
             stopEverything()
+            resetTask()
         }
     }
 
@@ -218,12 +239,14 @@ class InstallLiveService : Service() {
         notify(successNotification())
         delay(5_000)
         stopEverything()
+        resetTask()
     }
 
     private fun showFailure(reason: String) {
         notifyResult(failureNotification(reason))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        resetTask()
     }
 
     // ---------- 通知 ----------
@@ -291,6 +314,39 @@ class InstallLiveService : Service() {
             .setRequestPromotedOngoing(true)
             .setShortCriticalText("安装中")
             .build()
+    }
+
+    /** 只保留一份"最近一次安装"的记录，方便出问题时直接看 */
+    private fun recordLastInstall(outcome: InstallOutcome) {
+        runCatching {
+            val dir = getExternalFilesDir(null) ?: return
+            File(dir, "last_install.txt").writeText(
+                buildString {
+                    appendLine("time=" + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                        .format(java.util.Date()))
+                    appendLine("package=" + (meta?.packageName ?: "?"))
+                    appendLine("label=" + (meta?.label ?: "?"))
+                    appendLine("success=" + outcome.success)
+                    appendLine("channel=" + outcome.channel)
+                    appendLine("elapsedMs=" + outcome.elapsedMs)
+                    appendLine("message=" + outcome.message)
+                },
+            )
+        }
+    }
+
+    /** 协程被取消不是安装本身的错，别把 "Job was cancelled" 直接抛给用户 */
+    private fun describeFailure(t: Throwable): String = when (t) {
+        is kotlinx.coroutines.CancellationException -> "安装被中断（应用被系统回收或任务被新的安装覆盖）"
+        else -> t.message ?: "安装失败"
+    }
+
+    /** 清空上一单的所有状态 */
+    private fun resetTask() {
+        files = emptyList()
+        meta = null
+        iconBitmap = null
+        lastProgressKey = null
     }
 
     private fun largeIcon(): Bitmap? {
