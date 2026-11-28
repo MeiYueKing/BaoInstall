@@ -32,6 +32,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 /**
@@ -115,7 +116,8 @@ class InstallLiveService : Service() {
     private suspend fun prepare(uris: List<Uri>) {
         try {
             var lastPercent = -1
-            val resolved = withContext(Dispatchers.IO) {
+            val resolved = withTimeoutOrNull(5 * 60 * 1000L) {
+                withContext(Dispatchers.IO) {
                 ApkResolver.resolve(this@InstallLiveService, uris) { copied, total ->
                     if (total > 0) {
                         val percent = (copied * 100 / total).toInt()
@@ -125,14 +127,22 @@ class InstallLiveService : Service() {
                         }
                     }
                 }
+                }
+            }
+            if (resolved == null) {
+                showFailure("读取安装包超时（5 分钟），请重试")
+                return
             }
             if (resolved.isEmpty()) {
                 showFailure("没有解析到可安装的 APK")
                 return
             }
             files = resolved
-            meta = withContext(Dispatchers.IO) {
-                PackageInspector.inspect(this@InstallLiveService, resolved.first(), resolved.size)
+            // 解析 APK 也可能被冻结卡住，给个上限，不要把通知永远停在 100%
+            meta = withTimeoutOrNull(60_000) {
+                withContext(Dispatchers.IO) {
+                    PackageInspector.inspect(this@InstallLiveService, resolved.first(), resolved.size)
+                }
             }
             notify(confirmNotification())
         } catch (t: Throwable) {

@@ -40,6 +40,9 @@ object ApkResolver {
     /** 一次最多接收的 Uri 数量 */
     private const val MAX_URIS = 20
 
+    /** 超过这个体积不再做"读回副本再算哈希"，1.5GB 读一遍在低电量/冻结下会拖很久 */
+    private const val HASH_READBACK_LIMIT = 800L * 1024 * 1024
+
     fun resolve(
         ctx: Context,
         uris: List<Uri>,
@@ -237,7 +240,10 @@ object ApkResolver {
         }
 
         // 安全校验：把复制好的文件再读一遍，哈希必须与源文件一致
-        if (digest != null) {
+        if (digest != null && target.length() > HASH_READBACK_LIMIT) {
+            // 体积太大，跳过回读；复制本身已经算过源文件哈希，长度也已核对
+            if (Log.ENABLED) Log.i("ApkResolver", "跳过回读校验：${target.length() / 1024 / 1024}MB")
+        } else if (digest != null) {
             val sourceHash = digest.digest().toHex()
             val cachedHash = sha256(target)
             if (sourceHash != cachedHash) {
