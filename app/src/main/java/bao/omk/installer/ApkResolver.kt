@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
 import bao.omk.util.Log
+import java.security.MessageDigest
+import bao.omk.config.Config
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -196,14 +198,34 @@ object ApkResolver {
         } ?: error("无法读取安装包：$uri")
 
         val expected = declaredSize(ctx, uri)
+        // 复制的同时算源文件哈希；开关关闭时不算，省一次遍历
+        val verify = Config.securityVerify(ctx)
+        val digest = if (verify) MessageDigest.getInstance("SHA-256") else null
         val copied = input.use { ins ->
-            target.outputStream().use { out -> copyLimited(ins, out, limit) }
+            target.outputStream().use { out ->
+                copyLimited(ins, out, limit) { buffer, length ->
+                    digest?.update(buffer, 0, length)
+                }
+            }
         }
 
         // 参考 InstallerX 的做法：校验长度，防止 provider 给的流被截断或中途变更
         if (expected >= 0 && copied != expected) {
             target.delete()
             error("安装包读取不完整（期望 $expected 字节，实际 $copied 字节）")
+        }
+
+        // 安全校验：把复制好的文件再读一遍，哈希必须与源文件一致
+        if (digest != null) {
+            val sourceHash = digest.digest().toHex()
+            val cachedHash = sha256(target)
+            if (sourceHash != cachedHash) {
+                target.delete()
+                error(
+                    "安装包校验失败：缓存副本与原文件不一致" +
+                        "（原 $sourceHash，副本 $cachedHash）",
+                )
+            }
         }
         return target
     }
@@ -251,7 +273,12 @@ object ApkResolver {
         return out
     }
 
-    private fun copyLimited(input: InputStream, output: OutputStream, limit: Long): Long {
+    private fun copyLimited(
+        input: InputStream,
+        output: OutputStream,
+        limit: Long,
+        onChunk: ((ByteArray, Int) -> Unit)? = null,
+    ): Long {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
@@ -260,9 +287,26 @@ object ApkResolver {
             total += read
             if (total > limit) error("安装包超过大小限制（${limit / 1024 / 1024}MB）")
             output.write(buffer, 0, read)
+            onChunk?.invoke(buffer, read)
         }
         return total
     }
+
+    /** 读文件算 SHA-256，用于校验缓存副本 */
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { ins ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val read = ins.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     /** base.apk 必须在第一个写入会话，否则 install-write 会失败 */
     private fun orderBaseFirst(ctx: Context, files: List<File>): List<File> {

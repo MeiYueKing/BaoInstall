@@ -718,6 +718,13 @@ private fun GeneralPage() {
                 title = "允许降级安装",
                 key = Config.DOWNGRADE,
             )
+            HorizontalDivider()
+            ToggleRow(
+                title = "安全校验",
+                desc = "复制到缓存后比对原文件与副本的 SHA-256，" +
+                    "能发现读取过程被截断或篡改。大包会多花几秒。",
+                key = Config.SECURITY_VERIFY,
+            )
             // 设备不支持流体云（非 Android 16 / 系统未开放 Live Updates）时整项不出现
             if (liveSupported) {
                 HorizontalDivider()

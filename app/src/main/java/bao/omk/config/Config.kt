@@ -46,6 +46,9 @@ object Config {
 
     private const val INSTALLER_PKG = "installer_pkg"
 
+    /** 读取安装包后做哈希校验（原文件 vs 缓存副本） */
+    const val SECURITY_VERIFY = "security_verify"
+
     /** 安装方式：dialog（弹窗）/ live（流体云） */
     private const val INSTALL_UI = "install_ui"
 
@@ -60,6 +63,7 @@ object Config {
         PASS_INTERCEPT to true,
         DOWNGRADE to true,
         DYNAMIC_COLOR to true,
+        SECURITY_VERIFY to true,
     )
 
     fun prefs(ctx: Context): SharedPreferences =
@@ -137,6 +141,8 @@ object Config {
         "custom" -> installerPackage(ctx).trim().ifEmpty { null }
         else -> null
     }
+
+    fun securityVerify(ctx: Context): Boolean = bool(ctx, SECURITY_VERIFY)
 
     fun installUi(ctx: Context): String =
         prefs(ctx).getString(INSTALL_UI, "dialog") ?: "dialog"
