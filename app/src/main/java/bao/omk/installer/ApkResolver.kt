@@ -40,7 +40,11 @@ object ApkResolver {
     /** 一次最多接收的 Uri 数量 */
     private const val MAX_URIS = 20
 
-    fun resolve(ctx: Context, uris: List<Uri>): List<File> {
+    fun resolve(
+        ctx: Context,
+        uris: List<Uri>,
+        onCopyProgress: ((copied: Long, total: Long) -> Unit)? = null,
+    ): List<File> {
         val dir = File(ctx.cacheDir, INBOX)
         cleanupCache(ctx)
         dir.mkdirs()
@@ -50,7 +54,7 @@ object ApkResolver {
 
         uris.take(MAX_URIS).forEach { uri ->
             val name = displayName(ctx, uri) ?: "package.apk"
-            val file = copyTo(ctx, uri, dir, name, budget)
+            val file = copyTo(ctx, uri, dir, name, budget, onCopyProgress)
             budget -= file.length()
             if (file.name.endsWith(".apk", ignoreCase = true) || !looksLikeZip(file)) {
                 collected += file
@@ -197,7 +201,14 @@ object ApkResolver {
         }.getOrNull() ?: uri.lastPathSegment
     }
 
-    private fun copyTo(ctx: Context, uri: Uri, dir: File, name: String, limit: Long): File {
+    private fun copyTo(
+        ctx: Context,
+        uri: Uri,
+        dir: File,
+        name: String,
+        limit: Long,
+        onCopyProgress: ((Long, Long) -> Unit)? = null,
+    ): File {
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "package.apk" }
         val target = File(dir, UUID.randomUUID().toString().take(8) + "_" + safe)
         val input = when (uri.scheme) {
@@ -211,8 +222,10 @@ object ApkResolver {
         val digest = if (verify) MessageDigest.getInstance("SHA-256") else null
         val copied = input.use { ins ->
             target.outputStream().use { out ->
-                copyLimited(ins, out, limit) { buffer, length ->
+                copyLimited(ins, out, limit) { buffer, length, copied ->
                     digest?.update(buffer, 0, length)
+                    // 复制进度：1.5GB 的包要几十秒，没有百分比用户会以为卡死
+                    onCopyProgress?.invoke(copied, if (expected > 0) expected else -1L)
                 }
             }
         }
@@ -285,7 +298,7 @@ object ApkResolver {
         input: InputStream,
         output: OutputStream,
         limit: Long,
-        onChunk: ((ByteArray, Int) -> Unit)? = null,
+        onChunk: ((ByteArray, Int, Long) -> Unit)? = null,
     ): Long {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
@@ -295,7 +308,7 @@ object ApkResolver {
             total += read
             if (total > limit) error("安装包超过大小限制（${limit / 1024 / 1024}MB）")
             output.write(buffer, 0, read)
-            onChunk?.invoke(buffer, read)
+            onChunk?.invoke(buffer, read, total)
         }
         return total
     }

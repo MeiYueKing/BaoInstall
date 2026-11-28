@@ -93,7 +93,9 @@ class InstallLiveService : Service() {
         resetTask()
 
         // 首次进入：先满足前台服务契约，再读包
-        startForeground(NOTIFICATION_ID, readingNotification())
+        startForeground(NOTIFICATION_ID, readingNotification(null))
+        // 复制 1.5GB 也要几十秒，这期间同样会被冻结，看门狗必须从任务一开始就盯着
+        startFreezeWatchdog()
         val uris = collectUris(intent)
         if (uris.isEmpty()) {
             stopEverything()
@@ -112,8 +114,17 @@ class InstallLiveService : Service() {
 
     private suspend fun prepare(uris: List<Uri>) {
         try {
+            var lastPercent = -1
             val resolved = withContext(Dispatchers.IO) {
-                ApkResolver.resolve(this@InstallLiveService, uris)
+                ApkResolver.resolve(this@InstallLiveService, uris) { copied, total ->
+                    if (total > 0) {
+                        val percent = (copied * 100 / total).toInt()
+                        if (percent != lastPercent) {
+                            lastPercent = percent
+                            notify(readingNotification(percent))
+                        }
+                    }
+                }
             }
             if (resolved.isEmpty()) {
                 showFailure("没有解析到可安装的 APK")
@@ -154,7 +165,6 @@ class InstallLiveService : Service() {
      */
     private suspend fun doInstall() {
         notify(installingNotification(InstallProgress(InstallProgress.Stage.WRITING)))
-        startFreezeWatchdog()
         val outcome = try {
             val job = InstallJob(
                 files = files,
@@ -172,8 +182,6 @@ class InstallLiveService : Service() {
             throw c
         } catch (t: Throwable) {
             InstallOutcome(false, describeFailure(t), "root", 0)
-        } finally {
-            stopFreezeWatchdog()
         }
 
         ApkResolver.cleanupCache(this)
@@ -199,7 +207,7 @@ class InstallLiveService : Service() {
         val script = buildString {
             append("# bao_wd_loop\n")
             append("i=0\n")
-            append("while [ \$i -lt 900 ]; do ")
+            append("while [ \$i -lt 1800 ]; do ")
             append("[ -f ").append(Shell.quote(flag.absolutePath)).append(" ] && exit 0; ")
             // 应用进程不在了就没必要继续解冻
             append("[ -d /proc/").append(android.os.Process.myPid()).append(" ] || exit 0; ")
@@ -215,6 +223,7 @@ class InstallLiveService : Service() {
     }
 
     private fun cancelInstall() {
+        stopFreezeWatchdog()
         // 先明确告诉用户"正在取消"，大包删除要几秒，不能静默消失
         notify(cancellingNotification())
         scope.launch {
@@ -237,6 +246,7 @@ class InstallLiveService : Service() {
             .build()
 
     private suspend fun showSuccess() {
+        stopFreezeWatchdog()
         // 结果仍在胶囊里显示：保持 promoted + ongoing，5 秒后再收
         notify(successNotification())
         delay(5_000)
@@ -245,6 +255,7 @@ class InstallLiveService : Service() {
     }
 
     private fun showFailure(reason: String) {
+        stopFreezeWatchdog()
         notifyResult(failureNotification(reason))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -264,12 +275,21 @@ class InstallLiveService : Service() {
         return builder
     }
 
-    private fun readingNotification(): Notification =
-        baseBuilder("正在读取安装包…", "正在读取安装包")
+    private fun readingNotification(percent: Int?): Notification =
+        baseBuilder(
+            "正在读取安装包…",
+            if (percent != null) "正在读取安装包 $percent%" else "正在读取安装包",
+        )
             .setStyle(
-                Notification.ProgressStyle()
-                    .setProgressIndeterminate(true)
-                    .setStyledByProgress(true),
+                if (percent != null) {
+                    Notification.ProgressStyle()
+                        .setProgress(percent.coerceIn(0, 100))
+                        .setStyledByProgress(true)
+                } else {
+                    Notification.ProgressStyle()
+                        .setProgressIndeterminate(true)
+                        .setStyledByProgress(true)
+                },
             )
             .setRequestPromotedOngoing(true)
             .setShortCriticalText("读取中")
@@ -427,6 +447,7 @@ class InstallLiveService : Service() {
     }
 
     private fun stopEverything() {
+        stopFreezeWatchdog()
         stopForeground(STOP_FOREGROUND_REMOVE)
         // 结果通知是独立 id，也要一起收掉，否则点「关闭」只关了前台那条
         getSystemService(NotificationManager::class.java).apply {
