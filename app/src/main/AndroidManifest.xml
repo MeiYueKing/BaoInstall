@@ -56,7 +56,7 @@
             android:name=".InstallActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleInstance"
+            android:launchMode="singleTop"
             android:resizeableActivity="false"
             android:taskAffinity=""
             android:theme="@style/Theme.Bao.Dialog">

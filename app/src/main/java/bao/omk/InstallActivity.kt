@@ -84,7 +84,7 @@ import java.io.File
 class InstallActivity : ComponentActivity() {
 
     private companion object {
-        /** 已经因为小窗重开过一次，避免循环 */
+        /** 预留：小窗场景下曾经用它避免重开死循环 */
         const val EXTRA_RELAUNCHED = "bao.omk.extra.relaunched"
     }
 
@@ -93,13 +93,20 @@ class InstallActivity : ComponentActivity() {
 
         // 发起安装的应用可能在小窗/分屏里，那样我们会继承它的窗口模式，
         // 弹窗会缩在小窗里。检测到不是全屏就自己重开一次整屏窗口。
+        // 小窗里弹窗会被塞进那个容器（系统只允许一个浮窗，还会把原应用缩回去），
+        // 公开 API 挪不出来，所以这种情况下改用通知确认，不再弹窗
+        if (isConfined() && InstallLiveService.notificationsAllowed(this)) {
+            InstallLiveService.start(this, collectUris(intent))
+            finish()
+            return
+        }
+
         window.decorView.post {
             val wm = getSystemService(android.view.WindowManager::class.java)
             val maxW = wm?.maximumWindowMetrics?.bounds?.width() ?: -1
             bao.omk.util.Log.i(
                 "BaoWindow",
-                "relaunched=" + intent?.getBooleanExtra(EXTRA_RELAUNCHED, false) +
-                    " decorW=" + window.decorView.width +
+                "decorW=" + window.decorView.width +
                     " decorH=" + window.decorView.height +
                     " screenW=" + maxW +
                     " cfgW=" + resources.configuration.screenWidthDp +
@@ -107,7 +114,6 @@ class InstallActivity : ComponentActivity() {
             )
         }
 
-        if (relaunchFullscreenIfNeeded()) return
 
         val uris = collectUris(intent)
 
@@ -134,55 +140,23 @@ class InstallActivity : ComponentActivity() {
     }
 
     /**
-     * 小窗 / 分屏下重新以新任务方式启动自己，让它回到整屏。
+     * 是否被放进了小窗/分屏容器。
      *
-     * 判断依据：Configuration 的宽度来自当前窗口，而 maximumWindowMetrics 是整块屏幕；
-     * 窗口明显比屏幕窄，就说明我们被塞进了小窗。
-     * 只重开一次（带 [EXTRA_RELAUNCHED] 标记），避免死循环。
+     * 实测 ColorOS 小窗下任务 bounds 是 Rect(123,323-1387,2570)：宽度仍等于整屏，
+     * 只有高度被压到 2247，所以宽高都要比。
      */
-    private fun relaunchFullscreenIfNeeded(): Boolean {
-        if (intent?.getBooleanExtra(EXTRA_RELAUNCHED, false) == true) return false
+    private fun isConfined(): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         val windowManager = getSystemService(android.view.WindowManager::class.java) ?: return false
-
         val display = windowManager.maximumWindowMetrics.bounds
-        val screenW = display.width()
-        val screenH = display.height()
-        if (screenW <= 0 || screenH <= 0) return false
+        if (display.width() <= 0 || display.height() <= 0) return false
 
-        // 还没布局时 decorView 尺寸为 0，用 Configuration 兜底
         val density = resources.displayMetrics.density
         val winW = window.decorView.width.takeIf { it > 0 }
             ?: (resources.configuration.screenWidthDp * density).toInt()
         val winH = window.decorView.height.takeIf { it > 0 }
             ?: (resources.configuration.screenHeightDp * density).toInt()
-
-        // ColorOS 的小窗不一定窄：实测会出现"宽度=整屏、高度只有 2247/2780"的情况
-        // （任务被偏移到 Rect(123,323-1387,2570)），所以宽高都要比
-        val confined = winW < screenW * 0.9f || winH < screenH * 0.9f
-        if (!confined) return false
-
-        bao.omk.util.Log.i(
-            "BaoWindow",
-            "confined: win=${winW}x$winH screen=${screenW}x$screenH -> relaunch",
-        )
-
-        val relaunch = Intent(intent).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
-            )
-            putExtra(EXTRA_RELAUNCHED, true)
-        }
-        val options = android.app.ActivityOptions.makeBasic()
-            .setLaunchBounds(display)
-            .toBundle()
-        return runCatching {
-            startActivity(relaunch, options)
-            finish()
-            true
-        }.getOrDefault(false)
+        return winW < display.width() * 0.9f || winH < display.height() * 0.9f
     }
 
     override fun onNewIntent(intent: Intent) {
