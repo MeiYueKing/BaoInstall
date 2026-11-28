@@ -145,12 +145,27 @@ class InstallActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         val windowManager = getSystemService(android.view.WindowManager::class.java) ?: return false
 
-        val screenPx = windowManager.maximumWindowMetrics.bounds.width()
-        if (screenPx <= 0) return false
-        // 还没布局时 decorView.width 为 0，用 Configuration 兜底
-        val windowPx = window.decorView.width.takeIf { it > 0 }
-            ?: (resources.configuration.screenWidthDp * resources.displayMetrics.density).toInt()
-        if (windowPx >= screenPx * 0.85f) return false
+        val display = windowManager.maximumWindowMetrics.bounds
+        val screenW = display.width()
+        val screenH = display.height()
+        if (screenW <= 0 || screenH <= 0) return false
+
+        // 还没布局时 decorView 尺寸为 0，用 Configuration 兜底
+        val density = resources.displayMetrics.density
+        val winW = window.decorView.width.takeIf { it > 0 }
+            ?: (resources.configuration.screenWidthDp * density).toInt()
+        val winH = window.decorView.height.takeIf { it > 0 }
+            ?: (resources.configuration.screenHeightDp * density).toInt()
+
+        // ColorOS 的小窗不一定窄：实测会出现"宽度=整屏、高度只有 2247/2780"的情况
+        // （任务被偏移到 Rect(123,323-1387,2570)），所以宽高都要比
+        val confined = winW < screenW * 0.9f || winH < screenH * 0.9f
+        if (!confined) return false
+
+        bao.omk.util.Log.i(
+            "BaoWindow",
+            "confined: win=${winW}x$winH screen=${screenW}x$screenH -> relaunch",
+        )
 
         val relaunch = Intent(intent).apply {
             addFlags(
@@ -160,10 +175,9 @@ class InstallActivity : ComponentActivity() {
             )
             putExtra(EXTRA_RELAUNCHED, true)
         }
-        val bounds = android.graphics.Rect(0, 0, screenPx, windowManager.maximumWindowMetrics.bounds.height())
-        val options = android.app.ActivityOptions.makeBasic().apply {
-            setLaunchBounds(bounds)
-        }.toBundle()
+        val options = android.app.ActivityOptions.makeBasic()
+            .setLaunchBounds(display)
+            .toBundle()
         return runCatching {
             startActivity(relaunch, options)
             finish()
