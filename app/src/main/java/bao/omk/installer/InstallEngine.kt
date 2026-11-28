@@ -2,6 +2,7 @@ package bao.omk.installer
 
 import android.content.Context
 import bao.omk.config.Config
+import kotlinx.coroutines.delay
 import java.io.File
 
 data class InstallJob(
@@ -53,22 +54,37 @@ object InstallEngine {
         job: InstallJob,
         onProgress: (InstallProgress) -> Unit = {},
     ): InstallOutcome {
-        val outcome = try {
-            RootAuthorizer().install(ctx, job, onProgress)
-        } catch (t: Throwable) {
-            InstallOutcome(
-                success = false,
-                message = "安装异常：${t.message}",
-                channel = RootAuthorizer.CHANNEL,
-                elapsedMs = 0,
-            )
-        } finally {
-            // 无论成功、失败还是协程被取消，都不在缓存里留安装包
-            ApkResolver.cleanupCache(ctx)
+        // ColorOS 随时可能把应用冻上，冻结窗口里 binder 调用会失败
+        // （Failed transaction）。这类失败是瞬时的，重建会话重试一次基本就过。
+        var outcome = runOnce(ctx, job, onProgress)
+        if (!outcome.success && outcome.message.isTransientFailure()) {
+            delay(800)
+            outcome = runOnce(ctx, job, onProgress)
         }
+        // 无论成功、失败还是协程被取消，都不在缓存里留安装包
+        ApkResolver.cleanupCache(ctx)
         record(ctx, job, outcome)
         return outcome
     }
+
+    private suspend fun runOnce(
+        ctx: Context,
+        job: InstallJob,
+        onProgress: (InstallProgress) -> Unit,
+    ): InstallOutcome = try {
+        RootAuthorizer().install(ctx, job, onProgress)
+    } catch (t: Throwable) {
+        InstallOutcome(
+            success = false,
+            message = "安装异常：${t.message}",
+            channel = RootAuthorizer.CHANNEL,
+            elapsedMs = 0,
+        )
+    }
+
+    /** 只在"系统把进程冻了一下"这类瞬时故障上重试，真正的安装错误不重试 */
+    private fun String.isTransientFailure(): Boolean =
+        contains("Failed transaction") || contains("error: closed") || contains("Broken pipe")
 
     private fun record(ctx: Context, job: InstallJob, outcome: InstallOutcome) {
         val name = job.packageName ?: job.files.firstOrNull()?.name ?: "未知"

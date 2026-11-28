@@ -189,14 +189,15 @@ class InstallLiveService : Service() {
     private var watchdogFlag: File? = null
 
     private fun startFreezeWatchdog() {
-        if (watchdogFlag?.exists() == false) return
         val flag = File(cacheDir, "freeze_watchdog.stop")
         flag.delete()
         watchdogFlag = flag
-        // 先清掉之前残留的旧看门狗/旧脚本（它们的循环不会自己退）
-        Shell.su(this, "pkill -f 'cgroup.freeze' >/dev/null 2>&1; true")
+        // 只杀带 bao_wd_loop 标记的旧看门狗。
+        // 用 [b] 的写法让 pkill 自身命令行不匹配，避免把自己的父 shell 一起杀掉
+        Shell.su(this, "pkill -f 'bao_wd_[l]oop' >/dev/null 2>&1; true")
         val uid = applicationInfo.uid
         val script = buildString {
+            append("# bao_wd_loop\n")
             append("i=0\n")
             append("while [ \$i -lt 900 ]; do ")
             append("[ -f ").append(Shell.quote(flag.absolutePath)).append(" ] && exit 0; ")

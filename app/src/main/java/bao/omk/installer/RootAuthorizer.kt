@@ -18,6 +18,18 @@ import java.io.File
  */
 class RootAuthorizer {
 
+    /**
+     * 每条 pm 命令前先把本应用的 cgroup 解冻。
+     *
+     * ColorOS 会在任意时刻把应用冻上，冻结窗口里 binder 调用会直接失败
+     * （典型报错 Failed transaction (2147483646)）。看门狗每秒解冻一次仍有空隙，
+     * 所以真正执行 pm 的这一下再补一次。
+     */
+    private fun ctxPrefix(ctx: Context): String =
+        "echo 0 > /sys/fs/cgroup/apps/uid_${ctx.applicationInfo.uid}/cgroup.freeze 2>/dev/null; "
+
+    private fun pmCmd(ctx: Context, command: String): String = ctxPrefix(ctx) + command
+
     suspend fun install(
         ctx: Context,
         job: InstallJob,
@@ -45,7 +57,7 @@ class RootAuthorizer {
             append(" --user ").append(job.userId)
             append(" -S ").append(total)
         }
-        val create = Shell.su(ctx, createCmd)
+        val create = Shell.su(ctx, pmCmd(ctx, createCmd))
         val sessionId = SESSION_ID.find(create.merged)?.groupValues?.get(1)
         if (sessionId == null) {
             val reason = InstallErrors.translate(create.merged)
@@ -69,8 +81,8 @@ class RootAuthorizer {
             val splitName = if (index == 0) "base" else "split_$index"
             val write = Shell.su(
                 ctx,
-                "pm install-write -S ${file.length()} $sessionId $splitName " +
-                    Shell.quote(file.absolutePath),
+                pmCmd(ctx, "pm install-write -S ${file.length()} $sessionId $splitName " +
+                        Shell.quote(file.absolutePath)),
             )
             if (!write.ok || write.merged.contains("Failure")) {
                 Shell.su(ctx, "pm install-abandon $sessionId")
@@ -98,7 +110,7 @@ class RootAuthorizer {
                 job.files.size,
             )
         )
-        val commit = Shell.su(ctx, "pm install-commit $sessionId")
+        val commit = Shell.su(ctx, pmCmd(ctx, "pm install-commit $sessionId"))
         val ok = commit.ok && commit.merged.contains("Success")
         if (ok) done(true, "安装成功") else done(false, InstallErrors.translate(commit.merged))
     }
