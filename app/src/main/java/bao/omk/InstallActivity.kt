@@ -16,7 +16,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -311,7 +315,13 @@ private fun InstallDialog(
     // 只能通过弹窗里的按钮退出：空白点击与返回键都不再关闭
     BackHandler(enabled = true) { }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            // 自己画遮罩：依赖 window 的 backgroundDim 在跨任务/小窗场景下不生效，
+            // 没有遮罩就会看起来像浮在别人界面上的一个小窗
+            .background(Color.Black.copy(alpha = 0.6f)),
+    ) {
         Card(
             modifier = Modifier
                 .align(Alignment.Center)
