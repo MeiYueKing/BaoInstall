@@ -79,8 +79,18 @@ import java.io.File
  */
 class InstallActivity : ComponentActivity() {
 
+    private companion object {
+        /** 已经因为小窗重开过一次，避免循环 */
+        const val EXTRA_RELAUNCHED = "bao.omk.extra.relaunched"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 发起安装的应用可能在小窗/分屏里，那样我们会继承它的窗口模式，
+        // 弹窗会缩在小窗里。检测到不是全屏就自己重开一次整屏窗口。
+        if (relaunchFullscreenIfNeeded()) return
+
         val uris = collectUris(intent)
 
         // 流体云模式：把 Uri 交给前台服务，界面立刻退出
@@ -103,6 +113,38 @@ class InstallActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * 小窗 / 分屏下重新以新任务方式启动自己，让它回到整屏。
+     *
+     * 判断依据：Configuration 的宽度来自当前窗口，而 maximumWindowMetrics 是整块屏幕；
+     * 窗口明显比屏幕窄，就说明我们被塞进了小窗。
+     * 只重开一次（带 [EXTRA_RELAUNCHED] 标记），避免死循环。
+     */
+    private fun relaunchFullscreenIfNeeded(): Boolean {
+        if (intent?.getBooleanExtra(EXTRA_RELAUNCHED, false) == true) return false
+        if (android.os.Build.VERSION.SDK_INT < 30) return false
+        val windowManager = getSystemService(android.view.WindowManager::class.java) ?: return false
+
+        val screenWidthDp =
+            (windowManager.maximumWindowMetrics.bounds.width() / resources.displayMetrics.density).toInt()
+        val windowWidthDp = resources.configuration.screenWidthDp
+        if (screenWidthDp <= 0 || windowWidthDp >= screenWidthDp * 0.85f) return false
+
+        val relaunch = Intent(intent).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+            putExtra(EXTRA_RELAUNCHED, true)
+        }
+        return runCatching {
+            startActivity(relaunch)
+            finish()
+            true
+        }.getOrDefault(false)
     }
 
     override fun onNewIntent(intent: Intent) {
