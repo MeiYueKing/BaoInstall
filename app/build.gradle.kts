@@ -31,7 +31,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 调试期用 assembleDebug，日志只在 Debug 包里输出
+            buildConfigField("boolean", "DEBUG_LOG", "true")
+        }
         release {
+            buildConfigField("boolean", "DEBUG_LOG", "false")
             signingConfig = signingConfigs.getByName("localRelease")
             optimization {
                 enable = true
@@ -49,6 +54,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

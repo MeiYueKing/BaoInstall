@@ -5,7 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
-import android.util.Log
+import bao.omk.util.Log
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream

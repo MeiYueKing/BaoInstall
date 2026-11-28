@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.widget.Toast
 import androidx.core.graphics.drawable.toBitmap
+import bao.omk.BuildConfig
 import bao.omk.config.Config
 import bao.omk.installer.ApkResolver
 import bao.omk.installer.InstallEngine
@@ -318,6 +319,7 @@ class InstallLiveService : Service() {
 
     /** 只保留一份"最近一次安装"的记录，方便出问题时直接看 */
     private fun recordLastInstall(outcome: InstallOutcome) {
+        if (!BuildConfig.DEBUG_LOG) return
         runCatching {
             val dir = getExternalFilesDir(null) ?: return
             File(dir, "last_install.txt").writeText(
