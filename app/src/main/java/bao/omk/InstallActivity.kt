@@ -93,6 +93,20 @@ class InstallActivity : ComponentActivity() {
 
         // 发起安装的应用可能在小窗/分屏里，那样我们会继承它的窗口模式，
         // 弹窗会缩在小窗里。检测到不是全屏就自己重开一次整屏窗口。
+        window.decorView.post {
+            val wm = getSystemService(android.view.WindowManager::class.java)
+            val maxW = wm?.maximumWindowMetrics?.bounds?.width() ?: -1
+            bao.omk.util.Log.i(
+                "BaoWindow",
+                "relaunched=" + intent?.getBooleanExtra(EXTRA_RELAUNCHED, false) +
+                    " decorW=" + window.decorView.width +
+                    " decorH=" + window.decorView.height +
+                    " screenW=" + maxW +
+                    " cfgW=" + resources.configuration.screenWidthDp +
+                    " density=" + resources.displayMetrics.density,
+            )
+        }
+
         if (relaunchFullscreenIfNeeded()) return
 
         val uris = collectUris(intent)
@@ -131,10 +145,12 @@ class InstallActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT < 30) return false
         val windowManager = getSystemService(android.view.WindowManager::class.java) ?: return false
 
-        val screenWidthDp =
-            (windowManager.maximumWindowMetrics.bounds.width() / resources.displayMetrics.density).toInt()
-        val windowWidthDp = resources.configuration.screenWidthDp
-        if (screenWidthDp <= 0 || windowWidthDp >= screenWidthDp * 0.85f) return false
+        val screenPx = windowManager.maximumWindowMetrics.bounds.width()
+        if (screenPx <= 0) return false
+        // 还没布局时 decorView.width 为 0，用 Configuration 兜底
+        val windowPx = window.decorView.width.takeIf { it > 0 }
+            ?: (resources.configuration.screenWidthDp * resources.displayMetrics.density).toInt()
+        if (windowPx >= screenPx * 0.85f) return false
 
         val relaunch = Intent(intent).apply {
             addFlags(
@@ -144,8 +160,12 @@ class InstallActivity : ComponentActivity() {
             )
             putExtra(EXTRA_RELAUNCHED, true)
         }
+        val bounds = android.graphics.Rect(0, 0, screenPx, windowManager.maximumWindowMetrics.bounds.height())
+        val options = android.app.ActivityOptions.makeBasic().apply {
+            setLaunchBounds(bounds)
+        }.toBundle()
         return runCatching {
-            startActivity(relaunch)
+            startActivity(relaunch, options)
             finish()
             true
         }.getOrDefault(false)
