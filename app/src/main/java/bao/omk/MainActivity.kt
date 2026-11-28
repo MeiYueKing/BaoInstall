@@ -123,6 +123,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import bao.omk.config.Config
+import bao.omk.BuildConfig
+import androidx.compose.material3.Surface
 import bao.omk.installer.ApkResolver
 import bao.omk.installer.Shell
 import bao.omk.ui.theme.BaoTheme
@@ -234,7 +236,26 @@ private fun AppRoot(tick: Int) {
         modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
-                title = { Text(current.title) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(current.title)
+                        // 只在 Debug 包的主页标题右侧标注，Release 不会出现
+                        if (BuildConfig.DEBUG && current == Route.Home) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    "Debug",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                },
                 navigationIcon = {
                     AnimatedVisibility(
                         visible = !current.topLevel,

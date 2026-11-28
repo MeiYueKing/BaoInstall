@@ -137,7 +137,9 @@ object ApkResolver {
         }
 
         val dropped = files.size - (base.size + keptAbi.size + keptDensity.size + others.size)
-        if (dropped > 0) Log.i("ApkResolver", "已按设备筛选掉 $dropped 个不兼容分包")
+        if (dropped > 0 && Log.ENABLED) {
+            Log.i("ApkResolver", "已按设备筛选掉 $dropped 个不兼容分包")
+        }
         return base + keptAbi + keptDensity + others
     }
 

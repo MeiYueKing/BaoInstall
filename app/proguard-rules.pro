@@ -12,3 +12,15 @@
 # 保留行号，崩溃栈才有意义
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# 日志在 Release 里要"完全不输出"，不是运行时判断：
+# 让 R8 把这些调用当作无副作用直接删除，连字符串拼接一起消失
+-assumenosideeffects class bao.omk.util.Log {
+    public static void i(...);
+    public static void w(...);
+    public static void e(...);
+}
+-assumenosideeffects class bao.omk.xposed.HookLog {
+    public static void i(...);
+    public static void e(...);
+}
