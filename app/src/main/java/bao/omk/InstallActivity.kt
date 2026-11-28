@@ -314,7 +314,8 @@ private fun InstallDialog(
                             if (state.meta?.signatureChanged == true) {
                                 Spacer(Modifier.height(12.dp))
                                 Text(
-                                    "签名与已安装版本不一致，无法覆盖安装",
+                                    "签名与已安装版本不一致，系统会拒绝覆盖安装；" +
+                                        "确认是本应用的新签名再继续",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                 )

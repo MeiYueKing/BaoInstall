@@ -60,7 +60,15 @@ object ApkResolver {
                 collected += extracted
             }
         }
-        return orderBaseFirst(ctx, filterSplits(ctx, collected.distinct()))
+        val result = collected.distinct()
+        // 结构检查（空壳包 / 缺 manifest / CRC 损坏）——属于「读取安装包」的一部分
+        if (Config.securityVerify(ctx)) {
+            result.firstNotNullOfOrNull { ApkVerify.check(it) }?.let { reason ->
+                result.forEach { it.delete() }
+                error("安装包检查未通过：$reason")
+            }
+        }
+        return orderBaseFirst(ctx, filterSplits(ctx, result))
     }
 
     /** 本次可用预算：缓存目录所在分区剩余空间的 40% */
