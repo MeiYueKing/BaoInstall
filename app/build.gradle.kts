@@ -79,3 +79,25 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+// 产物统一命名：dist/BaoInstall-v<版本号>-<Debug|Release>.apk
+// 全程用字符串/File，避免闭包捕获脚本对象（configuration cache 不允许）
+val apkVersionName = "1.1.0"
+val distPath = rootProject.projectDir.absolutePath + "/dist"
+
+listOf("Debug" to "debug", "Release" to "release").forEach { (suffix, variantDir) ->
+    val copyTask = "dist$suffix"
+    val targetName = "BaoInstall-v$apkVersionName-$suffix.apk"
+    tasks.register<Copy>(copyTask) {
+        group = "distribution"
+        description = "把 $suffix 包复制成 $targetName"
+        from(layout.buildDirectory.dir("outputs/apk/$variantDir"))
+        include("*.apk")
+        into(distPath)
+        rename("app-$variantDir\\.apk", targetName)
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    }
+    tasks.matching { it.name == "assemble$suffix" }.configureEach {
+        finalizedBy(copyTask)
+    }
+}

@@ -27,3 +27,4 @@ local.properties
 # IDE
 /.idea/
 .kotlin/
+dist/

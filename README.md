@@ -32,8 +32,12 @@
 
 ```bash
 ./gradlew assembleRelease
-# 产物：app/build/outputs/apk/release/app-release.apk
+# 原始产物：app/build/outputs/apk/release/app-release.apk
+# 同时自动复制为：dist/BaoInstall-v1.1.0-Release.apk
 ```
+
+命名规则统一为 `BaoInstall-v<版本号>-<Debug|Release>.apk`（`assembleDebug` / `assembleRelease`
+会自动触发 `distDebug` / `distRelease` 复制任务）。
 
 调试期用 `./gradlew assembleDebug`（产物 `app/build/outputs/apk/debug/app-debug.apk`），
 只有发版才构建 Release。Debug 包日志开关 `BuildConfig.DEBUG_LOG = true`，
