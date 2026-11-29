@@ -383,6 +383,8 @@ class InstallLiveService : Service() {
             .setStyle(style)
             .setRequestPromotedOngoing(true)
             .setShortCriticalText("安装中")
+            // 大包要几分钟，装到一半也得能停
+            .addAction(action("取消", ACTION_CANCEL, 4))
             .build()
     }
 

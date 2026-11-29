@@ -62,6 +62,7 @@ import bao.omk.installer.InstallEngine
 import bao.omk.installer.InstallJob
 import bao.omk.installer.InstallProgress
 import bao.omk.installer.PackageInspector
+import bao.omk.installer.Shell
 import bao.omk.installer.PackageMeta
 import bao.omk.ui.theme.LocalMotionMillis
 import bao.omk.ui.theme.BaoTheme
@@ -207,6 +208,8 @@ private class InstallController(private val ctx: Context) {
 
     private var files: List<File> = emptyList()
 
+    private var installJob: kotlinx.coroutines.Job? = null
+
     /** 供页面关闭时只清理本任务的目录 */
     fun taskFiles(): List<File> = files
     private var meta: PackageMeta? = null
@@ -245,6 +248,18 @@ private class InstallController(private val ctx: Context) {
         if (state is InstallState.Ready) state = InstallState.Cancelling
     }
 
+    /**
+     * 安装中取消：协程 + root 命令一起停，状态切到 Cancelling 交给 UI 收尾。
+     * 已经进入 commit 阶段时，包已经交给系统处理，取消未必能回滚。
+     */
+    fun cancelDuringInstall() {
+        if (state !is InstallState.Installing) return
+        Shell.abortRunning()
+        installJob?.cancel()
+        installJob = null
+        state = InstallState.Cancelling
+    }
+
     suspend fun install() {
         if (files.isEmpty()) return
         state = InstallState.Installing(meta, InstallProgress(InstallProgress.Stage.WRITING))
@@ -253,8 +268,14 @@ private class InstallController(private val ctx: Context) {
             packageName = meta?.packageName,
             downgrade = Config.bool(ctx, Config.DOWNGRADE),
         )
-        val outcome = InstallEngine.install(ctx, job) { progress ->
-            state = InstallState.Installing(meta, progress)
+        val coroutine = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        installJob = coroutine
+        val outcome = try {
+            InstallEngine.install(ctx, job) { progress ->
+                state = InstallState.Installing(meta, progress)
+            }
+        } finally {
+            installJob = null
         }
         state = InstallState.Done(
             success = outcome.success,
@@ -436,6 +457,12 @@ private fun InstallDialog(
                             Spacer(Modifier.width(4.dp))
                             Button(onClick = { scope.launch { controller.install() } }) {
                                 Text("安装")
+                            }
+                        }
+
+                        is InstallState.Installing -> {
+                            TextButton(onClick = { controller.cancelDuringInstall() }) {
+                                Text("取消")
                             }
                         }
 
