@@ -86,14 +86,23 @@ object Shell {
     fun su(ctx: Context, script: String, timeoutMs: Long = 60_000L): Result {
         if (!hasRoot(ctx)) return Result(-1, "", "未获得 Root 权限")
         val launcher = prefix ?: return Result(-1, "", "未获得 Root 权限")
-        // 每命令带唯一标记：取消/超时时靠它在 root 侧 pkill 整条链
+        // 脚本写到独立文件再用 sh 执行：KernelSU 的 su 会直接 exec 命令，
+        // 命令串本身不一定留在命令行里，靠文件路径做标记才能被 pkill 命中
         val marker = "BAOCMD_" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
-        val tagged = "# $marker\n" + script
-        val argv = if (launcher.isEmpty()) listOf("sh", "-c", tagged) else launcher + tagged
-        return exec(argv, timeoutMs, marker)
+        val file = java.io.File(ctx.cacheDir, "$marker.sh")
+        return try {
+            file.writeText(script)
+            val cmd = "sh " + quote(file.absolutePath)
+            val argv = if (launcher.isEmpty()) listOf("sh", "-c", cmd) else launcher + cmd
+            exec(argv, timeoutMs, marker, file.absolutePath)
+        } catch (t: Throwable) {
+            Result(-1, "", t.message ?: "命令执行失败")
+        } finally {
+            runCatching { file.delete() }
+        }
     }
 
-    private class Running(val marker: String, val process: Process)
+    private class Running(val marker: String, val process: Process, val scriptPath: String?)
 
     @Volatile
     private var running: Running? = null
@@ -108,11 +117,11 @@ object Shell {
         val r = running ?: return
         running = null
         runCatching { r.process.destroyForcibly() }
-        killByMarker(r.marker)
+        killByMarker(r.marker, r.scriptPath)
     }
 
     /** 交给 root 杀掉带该标记的整条命令链 */
-    private fun killByMarker(marker: String) {
+    private fun killByMarker(marker: String, scriptPath: String? = null) {
         val launcher = prefix ?: return
         // 用 [x] 让 pkill 自身的命令行不匹配，避免把执行 pkill 的 shell 一起杀掉
         val pattern = if (marker.length > 8) {
@@ -120,7 +129,10 @@ object Shell {
         } else {
             marker
         }
-        val cmd = "pkill -9 -f " + quote(pattern) + " >/dev/null 2>&1; true"
+        // 先按脚本路径精确杀，再按标记兜底
+        val target = scriptPath ?: marker
+        val cmd = "pkill -9 -f " + quote(target) + " >/dev/null 2>&1; " +
+            "pkill -9 -f " + quote(pattern) + " >/dev/null 2>&1; true"
         val argv = if (launcher.isEmpty()) listOf("sh", "-c", cmd) else launcher + cmd
         runQuiet(argv)
     }
@@ -140,9 +152,14 @@ object Shell {
         Result(-1, "", t.message ?: "清理命令失败")
     }
 
-    private fun exec(argv: List<String>, timeoutMs: Long = 60_000L, marker: String? = null): Result = try {
+    private fun exec(
+        argv: List<String>,
+        timeoutMs: Long = 60_000L,
+        marker: String? = null,
+        scriptPath: String? = null,
+    ): Result = try {
         val process = ProcessBuilder(argv).start()
-        if (marker != null) running = Running(marker, process)
+        if (marker != null) running = Running(marker, process, scriptPath)
         val out = StringBuilder()
         val err = StringBuilder()
         val t1 = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
@@ -155,7 +172,7 @@ object Shell {
         running = null
         if (!finished) {
             runCatching { process.destroyForcibly() }
-            if (marker != null) killByMarker(marker)
+            if (marker != null) killByMarker(marker, scriptPath)
             Result(-1, out.toString(), "命令执行超时（${timeoutMs / 1000} 秒），已终止")
         } else {
             t1.join(3_000)

@@ -166,6 +166,15 @@ class InstallActivity : ComponentActivity() {
         recreate()
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        // 兜底：页面没了就说明这个任务结束了，清掉它留下的缓存。
+        // 流体云服务在跑时不能清（可能正用着同一份文件）。
+        if (!InstallLiveService.isRunning) {
+            ApkResolver.cleanupAllTasks(this)
+        }
+    }
+
     private fun collectUris(intent: Intent?): List<Uri> {
         if (intent == null) return emptyList()
         val uris = mutableListOf<Uri>()

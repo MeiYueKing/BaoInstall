@@ -101,7 +101,9 @@ object ApkResolver {
      */
     fun cleanupAllTasks(ctx: Context) {
         runCatching {
-            File(ctx.cacheDir, INBOX).listFiles()?.forEach { it.deleteRecursively() }
+            val dirs = File(ctx.cacheDir, INBOX).listFiles().orEmpty()
+            val ok = dirs.count { it.deleteRecursively() }
+            if (Log.ENABLED) Log.i("ApkResolver", "cleanupAllTasks: ${dirs.size} 个目录，删除 $ok 个")
         }
         lastTaskDir = null
     }
@@ -276,10 +278,11 @@ object ApkResolver {
 
     /** 只清掉某个任务自己的目录（解析时建的 UUID 子目录） */
     fun cleanupTask(files: List<File>) {
-        files.mapNotNull { it.parentFile }.distinct().forEach { dir ->
-            val inbox = dir.parentFile
-            // 只删 inbox 下的一级子目录，避免误删别的东西
-            if (inbox?.name == INBOX) runCatching { dir.deleteRecursively() }
+        val dirs = files.mapNotNull { it.parentFile }.distinct()
+            .filter { it.parentFile?.name == INBOX }
+        dirs.forEach { dir ->
+            val ok = runCatching { dir.deleteRecursively() }.getOrDefault(false)
+            if (Log.ENABLED) Log.i("ApkResolver", "cleanupTask: ${dir.name} 删除=$ok 剩余=${dir.list()?.size ?: -1}")
         }
     }
 

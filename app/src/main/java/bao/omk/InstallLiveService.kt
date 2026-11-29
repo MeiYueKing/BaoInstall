@@ -74,6 +74,7 @@ class InstallLiveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createChannel()
     }
 
@@ -550,6 +551,11 @@ class InstallLiveService : Service() {
         private const val ACTION_DISMISS = "bao.omk.action.LIVE_DISMISS"
 
         private const val MIME = "application/vnd.android.package-archive"
+
+        /** 服务是否在运行：弹窗关闭时用它判断能否清空 inbox */
+        @Volatile
+        var isRunning = false
+            private set
 
         /** 设备是否具备流体云能力（Android 16 的 Live Updates） */
         fun isAvailable(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
