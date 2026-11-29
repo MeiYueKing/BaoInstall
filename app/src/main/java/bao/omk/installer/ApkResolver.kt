@@ -48,9 +48,10 @@ object ApkResolver {
         uris: List<Uri>,
         onCopyProgress: ((copied: Long, total: Long) -> Unit)? = null,
     ): List<File> {
-        val dir = File(ctx.cacheDir, INBOX)
-        cleanupCache(ctx)
+        // 每次解析独立目录：并行任务不会互相删文件，失败时也只清自己的
+        val dir = File(File(ctx.cacheDir, INBOX), UUID.randomUUID().toString().take(8))
         dir.mkdirs()
+        sweepStaleInbox(ctx)
 
         val collected = mutableListOf<File>()
         var budget = cacheBudget(ctx)
@@ -68,6 +69,8 @@ object ApkResolver {
             }
         }
         val result = collected.distinct()
+        // 多个包必须属于同一个应用，否则会把两个独立 APK 塞进同一个会话
+        validatePackageSet(ctx, result)
         // 结构检查（空壳包 / 缺 manifest / CRC 损坏）——属于「读取安装包」的一部分
         if (Config.securityVerify(ctx)) {
             result.firstNotNullOfOrNull { ApkVerify.check(it) }?.let { reason ->
@@ -78,12 +81,43 @@ object ApkResolver {
         return orderBaseFirst(ctx, filterSplits(ctx, result))
     }
 
+    /** 落地的多个包必须同属一个应用：包名一致、只有一个主包、分包名不重复 */
+    private fun validatePackageSet(ctx: Context, files: List<File>) {
+        if (files.size <= 1) return
+        val infos = files.map { file ->
+            runCatching {
+                ctx.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            }.getOrNull()
+        }
+        val names = infos.mapNotNull { it?.packageName }.distinct()
+        if (names.size > 1) {
+            error("选中的安装包属于不同应用（${names.joinToString()}），请分别安装")
+        }
+        val baseCount = infos.count { it?.splitNames.isNullOrEmpty() }
+        if (baseCount > 1) error("包含多个主包，无法合并成一次安装")
+        val splitNames = infos.flatMap { it?.splitNames?.toList().orEmpty() }
+        if (splitNames.size != splitNames.distinct().size) error("存在重复的分包名，安装包可能已损坏")
+    }
+
+    /** 清掉上一次进程被杀留下的残留目录（只处理 1 小时前的，避免误删正在用的） */
+    private fun sweepStaleInbox(ctx: Context) {
+        runCatching {
+            val inbox = File(ctx.cacheDir, INBOX)
+            val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+            inbox.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+        }
+    }
+
     /** 本次可用预算：缓存目录所在分区剩余空间的 40% */
     private fun cacheBudget(ctx: Context): Long {
         val usable = runCatching {
             StatFs(ctx.cacheDir.absolutePath).availableBytes
         }.getOrDefault(0L)
-        if (usable <= 0L) return ABS_MAX_BYTES
+        // 拿不到可用空间时不能当成"空间充足"：退回一个保守上限，宁可拒大包也不写满分区
+        if (usable <= 0L) {
+            if (Log.ENABLED) Log.i("ApkResolver", "无法获取可用空间，退回保守预算 512MB")
+            return 512L * 1024 * 1024
+        }
         return minOf(ABS_MAX_BYTES, (usable * SPACE_RATIO).toLong())
     }
 
@@ -133,18 +167,23 @@ object ApkResolver {
 
         val keptAbi = when {
             abiPool.isEmpty() -> emptyList()
-            else -> abiPool.filter { file ->
-                val token = splitTokenOf(ctx, file)
-                deviceAbis.any { token.contains(it) }
-            }.ifEmpty { abiPool.take(1) }
+            else -> {
+                // 按 Build.SUPPORTED_ABIS 的顺序取第一个匹配，多个 ABI split 只能留一个
+                val best = deviceAbis.firstNotNullOfOrNull { abi ->
+                    abiPool.firstOrNull { splitTokenOf(ctx, it).contains(abi) }
+                }
+                // 一个都不匹配说明这个包不支持本机，硬塞一个只会导致 INSTALL_FAILED_NO_MATCHING_ABIS
+                if (best == null) error("安装包里的 ABI 分包与本机都不匹配（设备支持 ${deviceAbis.joinToString()}）")
+                listOf(best)
+            }
         }
 
         val keptDensity = when {
             densityPool.size <= 1 -> densityPool
-            else -> densityPool.filter { file ->
+            else -> (densityPool.filter { file ->
                 val token = splitTokenOf(ctx, file)
                 DENSITY_DPI[deviceDensity] != 0 && token.contains(deviceDensity)
-            }.ifEmpty {
+            } + densityPool.filter { splitTokenOf(ctx, it).contains("nodpi") }).distinct().ifEmpty {
                 // 没有完全匹配就取最接近的一档，nodpi 始终保留
                 val closest = densityPool
                     .filter { !splitTokenOf(ctx, it).contains("nodpi") }
@@ -282,20 +321,33 @@ object ApkResolver {
         val out = mutableListOf<File>()
         var remaining = budget
         ZipFile(archive).use { zip ->
-            zip.entries().asSequence()
+            val apkEntries = zip.entries().asSequence()
                 .filter { !it.isDirectory && it.name.endsWith(".apk", ignoreCase = true) }
-                .take(MAX_ENTRIES)
-                .forEach { entry ->
-                    if (remaining <= 0) error("安装包超过总大小限制")
-                    // 只取文件名，避免 zip 路径穿越
-                    val target = File(dest, File(entry.name).name)
-                    zip.getInputStream(entry).use { ins ->
-                        target.outputStream().use { outStream ->
-                            remaining -= copyLimited(ins, outStream, remaining)
-                        }
+                .toList()
+            // 超限直接拒绝：悄悄截断会装上一个缺分包的应用
+            if (apkEntries.size > MAX_ENTRIES) {
+                error("安装包内分包数量超过上限（${apkEntries.size} > $MAX_ENTRIES）")
+            }
+            apkEntries.forEach { entry ->
+                if (remaining <= 0) error("安装包超过总大小限制")
+                // 只取文件名避免路径穿越；同名条目加序号，防止 arm/base.apk 覆盖 x86/base.apk
+                var target = File(dest, File(entry.name).name)
+                if (target.exists()) {
+                    val base = target.nameWithoutExtension
+                    val ext = target.extension
+                    var i = 2
+                    while (target.exists()) {
+                        target = File(dest, "${base}_$i" + if (ext.isEmpty()) "" else ".$ext")
+                        i++
                     }
-                    out += target
                 }
+                zip.getInputStream(entry).use { ins ->
+                    target.outputStream().use { outStream ->
+                        remaining -= copyLimited(ins, outStream, remaining)
+                    }
+                }
+                out += target
+            }
         }
         return out
     }

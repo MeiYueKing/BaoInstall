@@ -78,14 +78,19 @@ object Shell {
     }
 
     /** 以 root 执行一段 shell 脚本 */
-    fun su(ctx: Context, script: String): Result {
+    /**
+     * 执行 root 命令。
+     *
+     * @param timeoutMs 超时后强杀进程并返回失败，避免 pm 卡住导致安装永远停在等待
+     */
+    fun su(ctx: Context, script: String, timeoutMs: Long = 60_000L): Result {
         if (!hasRoot(ctx)) return Result(-1, "", "未获得 Root 权限")
         val launcher = prefix ?: return Result(-1, "", "未获得 Root 权限")
         val argv = if (launcher.isEmpty()) listOf("sh", "-c", script) else launcher + script
-        return exec(argv)
+        return exec(argv, timeoutMs)
     }
 
-    private fun exec(argv: List<String>): Result = try {
+    private fun exec(argv: List<String>, timeoutMs: Long = 60_000L): Result = try {
         val process = ProcessBuilder(argv).start()
         val out = StringBuilder()
         val err = StringBuilder()
@@ -95,10 +100,15 @@ object Shell {
         t2.isDaemon = true
         t1.start()
         t2.start()
-        val code = process.waitFor()
-        t1.join(3_000)
-        t2.join(3_000)
-        Result(code, out.toString(), err.toString())
+        val finished = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!finished) {
+            runCatching { process.destroyForcibly() }
+            Result(-1, out.toString(), "命令执行超时（${timeoutMs / 1000} 秒），已终止")
+        } else {
+            t1.join(3_000)
+            t2.join(3_000)
+            Result(process.exitValue(), out.toString(), err.toString())
+        }
     } catch (t: Throwable) {
         Result(-1, "", t.message ?: "命令执行失败")
     }

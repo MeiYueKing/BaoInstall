@@ -1,5 +1,6 @@
 package bao.omk.installer
 
+import bao.omk.util.Log
 import java.io.File
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
@@ -33,8 +34,9 @@ object ApkVerify {
                 val hasManifest = entries.any { it.name == "AndroidManifest.xml" }
                 if (!hasManifest) return "缺少 AndroidManifest.xml，不是有效的 APK"
 
-                if (entries.none { DEX_NAME.matches(it.name) }) {
-                    return "缺少 classes.dex，可能是空壳包或文件已损坏"
+                // 纯 native / 资源型 APK 可以没有 dex，不能因此拒装
+                if (entries.none { DEX_NAME.matches(it.name) } && Log.ENABLED) {
+                    Log.i("ApkVerify", "该包没有 classes*.dex，按纯 native/资源包处理")
                 }
 
                 if (file.length() <= CRC_LIMIT) {

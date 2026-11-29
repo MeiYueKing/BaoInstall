@@ -9,7 +9,8 @@ data class InstallJob(
     val files: List<File>,
     val packageName: String?,
     val downgrade: Boolean,
-    val userId: Int = 0,
+    /** 目标用户：默认跟随当前运行环境（工作资料/多用户下不会是 0） */
+    val userId: Int = android.os.Process.myUserHandle().hashCode(),
 )
 
 data class InstallOutcome(
@@ -73,6 +74,9 @@ object InstallEngine {
         onProgress: (InstallProgress) -> Unit,
     ): InstallOutcome = try {
         RootAuthorizer().install(ctx, job, onProgress)
+    } catch (c: kotlinx.coroutines.CancellationException) {
+        // 取消不是安装失败，必须原样抛出，否则会破坏协程取消语义
+        throw c
     } catch (t: Throwable) {
         InstallOutcome(
             success = false,

@@ -35,8 +35,12 @@
 # 产物：app/build/outputs/apk/release/app-release.apk
 ```
 
-> 仓库未包含 `gradle/wrapper/gradle-wrapper.jar`，若 `./gradlew` 无法执行，先在本机执行 `gradle wrapper` 生成。
-> `app/src/main/res/drawable/dev_avatar.jpg` 为开发者头像，缺失时会导致资源编译失败，请自行放置任意图片或删除相关引用。
+调试期用 `./gradlew assembleDebug`（产物 `app/build/outputs/apk/debug/app-debug.apk`），
+只有发版才构建 Release。Debug 包日志开关 `BuildConfig.DEBUG_LOG = true`，
+Release 为 `false`，R8 会把日志调用连同字符串一起裁掉。
+
+`gradle-wrapper.jar` 与 `dev_avatar.jpg` 均已随仓库提供；若 `./gradlew` 提示没有执行权限，
+执行 `chmod +x gradlew`（Windows 直接用 `gradlew.bat`）。
 
 ## 目录结构
 

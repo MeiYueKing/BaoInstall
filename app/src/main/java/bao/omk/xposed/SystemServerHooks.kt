@@ -18,16 +18,17 @@ import de.robv.android.xposed.XposedHelpers
  */
 object SystemServerHooks {
 
+    // 收紧到"以 Intercept 结尾"的方法，避免把同名风格的其它 boolean 方法一起 hook
     private val INTERCEPT_METHOD = Regex(
-        "(allow|should|need|can)[A-Za-z]*[Ii]ntercept",
+        "(allow|should|need|can)[A-Za-z]{0,20}intercept$",
         RegexOption.IGNORE_CASE,
     )
 
     fun install(cl: ClassLoader) {
         // 始终挂载，是否放行由开关实时决定；非 ColorOS 机型找不到类，自动跳过
         hookInstallIntercept(cl)
-        // 接管安装入口：会改变其它 App 的行为，交给用户决定
-        if (ModuleConfig.takeover) hookIntentRedirect(cl)
+        // 接管安装入口同样先挂上，是否生效由 Hook 内部实时判断 ModuleConfig.takeover
+        hookIntentRedirect(cl)
     }
 
     // ---------------------------------------------------------------- 1
@@ -44,7 +45,9 @@ object SystemServerHooks {
             cls.declaredMethods
                 .filter {
                     it.returnType == Boolean::class.javaPrimitiveType &&
-                        it.parameterTypes.size <= 5 &&
+                        it.parameterTypes.size in 1..3 &&
+                        !it.isSynthetic &&
+                        !java.lang.reflect.Modifier.isAbstract(it.modifiers) &&
                         INTERCEPT_METHOD.containsMatchIn(it.name)
                 }
                 .forEach { method ->

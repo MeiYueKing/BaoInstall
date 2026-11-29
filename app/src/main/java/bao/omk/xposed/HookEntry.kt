@@ -22,7 +22,8 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
             return
         }
         try {
-            ModuleConfig.load(lpparam.classLoader)
+            ModuleConfig.attach(lpparam.classLoader)
+            // 先把 Hook 全部挂上（行为由开关在调用时判断），配置再异步读
             SystemServerHooks.install(lpparam.classLoader)
             scheduleConfigRetry()
             HookLog.i("system_server Hook 完成")

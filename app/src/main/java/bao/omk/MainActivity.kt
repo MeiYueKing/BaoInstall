@@ -721,8 +721,8 @@ private fun GeneralPage() {
             HorizontalDivider()
             ToggleRow(
                 title = "安全校验",
-                desc = "复制到缓存后比对原文件与副本的 SHA-256，" +
-                    "能发现读取过程被截断或篡改。大包会多花几秒。",
+                desc = "复制到缓存后比对原文件与副本的 SHA-256，能发现读取过程被截断或篡改。" +
+                    "超过 800MB 的包只核对长度（回读整包太慢），并做结构与 CRC 检查。",
                 key = Config.SECURITY_VERIFY,
             )
             // 设备不支持流体云（非 Android 16 / 系统未开放 Live Updates）时整项不出现

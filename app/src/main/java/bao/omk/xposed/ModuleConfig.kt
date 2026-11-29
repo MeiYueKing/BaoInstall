@@ -25,9 +25,12 @@ object ModuleConfig {
 
     private var classLoader: ClassLoader? = null
 
-    fun load(cl: ClassLoader) {
+    /**
+     * 只保存 ClassLoader，不在 Hook 初始化路径里读 Provider。
+     * 跨进程读 ContentProvider 可能阻塞 system_server 启动，改由后台线程调用 [retry]。
+     */
+    fun attach(cl: ClassLoader) {
         classLoader = cl
-        readConfig()
     }
 
     /** 系统就绪后由 HookEntry 触发 */

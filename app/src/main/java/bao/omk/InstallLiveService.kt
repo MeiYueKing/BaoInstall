@@ -50,7 +50,16 @@ class InstallLiveService : Service() {
 
     private var files: List<File> = emptyList()
     private var meta: PackageMeta? = null
-    private var installing = false
+    /**
+     * 任务状态机。解析/复制阶段也必须占锁——之前只靠 installing，
+     * 解析期间来第二个请求会直接 resetTask() 覆盖第一个任务。
+     */
+    private enum class TaskState { IDLE, PREPARING, READY, INSTALLING }
+
+    private val stateLock = Any()
+
+    @Volatile
+    private var state = TaskState.IDLE
 
     /** 图标解码一次就够，别在每次进度刷新时重做 */
     private var iconBitmap: Bitmap? = null
@@ -67,8 +76,10 @@ class InstallLiveService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_INSTALL -> {
-                if (installing || files.isEmpty()) return START_NOT_STICKY
-                installing = true
+                synchronized(stateLock) {
+                    if (state != TaskState.READY || files.isEmpty()) return START_NOT_STICKY
+                    state = TaskState.INSTALLING
+                }
                 scope.launch { runInstall() }
                 return START_NOT_STICKY
             }
@@ -85,9 +96,12 @@ class InstallLiveService : Service() {
         }
 
         // 同一时刻只允许一个任务：上一单还在装就直接告知，不要覆盖它的状态
-        if (installing) {
-            Toast.makeText(this, "已有安装任务在进行中", Toast.LENGTH_SHORT).show()
-            return START_NOT_STICKY
+        synchronized(stateLock) {
+            if (state != TaskState.IDLE) {
+                Toast.makeText(this, "已有安装任务在进行中", Toast.LENGTH_SHORT).show()
+                return START_NOT_STICKY
+            }
+            state = TaskState.PREPARING
         }
         // 上一单的 files / meta / 图标 / 进度必须清干净，
         // 否则新任务会沿用旧包的信息（典型表现：通知里图标还是上一个应用）
@@ -144,6 +158,7 @@ class InstallLiveService : Service() {
                     PackageInspector.inspect(this@InstallLiveService, resolved.first(), resolved.size)
                 }
             }
+            synchronized(stateLock) { state = TaskState.READY }
             notify(confirmNotification())
         } catch (t: Throwable) {
             // 读不到文件（比如 scoped storage 限制）不能把进程带崩
@@ -161,7 +176,7 @@ class InstallLiveService : Service() {
         } catch (t: Throwable) {
             showFailure(describeFailure(t))
         } finally {
-            installing = false
+            synchronized(stateLock) { state = TaskState.IDLE }
         }
     }
 
@@ -457,6 +472,7 @@ class InstallLiveService : Service() {
     }
 
     private fun stopEverything() {
+        synchronized(stateLock) { state = TaskState.IDLE }
         stopFreezeWatchdog()
         stopForeground(STOP_FOREGROUND_REMOVE)
         // 结果通知是独立 id，也要一起收掉，否则点「关闭」只关了前台那条

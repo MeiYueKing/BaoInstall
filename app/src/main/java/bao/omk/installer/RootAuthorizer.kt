@@ -57,62 +57,73 @@ class RootAuthorizer {
             append(" --user ").append(job.userId)
             append(" -S ").append(total)
         }
-        val create = Shell.su(ctx, pmCmd(ctx, createCmd))
-        val sessionId = SESSION_ID.find(create.merged)?.groupValues?.get(1)
-        if (sessionId == null) {
-            val reason = InstallErrors.translate(create.merged)
-            return@withContext done(
-                false,
-                if (reason.isBlank()) "创建安装会话失败" else reason,
-            )
-        }
-
-        onProgress(
-            InstallProgress(InstallProgress.Stage.WRITING, 0, total, 0, job.files.size)
-        )
-        var writtenBytes = 0L
-
-        job.files.forEachIndexed { index, file ->
-            // 只允许写缓存目录下的文件，避免把任意路径拼进 root 命令
-            if (!file.absolutePath.startsWith(ctx.cacheDir.absolutePath + File.separator)) {
-                Shell.su(ctx, "pm install-abandon $sessionId")
-                return@withContext done(false, "安装包路径异常，已中止")
+        // Session 生命周期统一在这里收口：只要没成功 commit，退出前一定 abandon
+        var sessionId: String? = null
+        var committed = false
+        try {
+            val create = Shell.su(ctx, pmCmd(ctx, createCmd), timeoutMs = 60_000L)
+            val sid = SESSION_ID.find(create.merged)?.groupValues?.get(1)
+            if (sid == null) {
+                val reason = InstallErrors.translate(create.merged)
+                return@withContext done(false, if (reason.isBlank()) "创建安装会话失败" else reason)
             }
-            val splitName = if (index == 0) "base" else "split_$index"
-            val write = Shell.su(
-                ctx,
-                pmCmd(ctx, "pm install-write -S ${file.length()} $sessionId $splitName " +
-                        Shell.quote(file.absolutePath)),
-            )
-            if (!write.ok || write.merged.contains("Failure")) {
-                Shell.su(ctx, "pm install-abandon $sessionId")
-                return@withContext done(false, InstallErrors.translate(write.merged))
+            sessionId = sid
+
+            onProgress(InstallProgress(InstallProgress.Stage.WRITING, 0, total, 0, job.files.size))
+            var writtenBytes = 0L
+
+            job.files.forEachIndexed { index, file ->
+                // 只允许写缓存目录下的文件，避免把任意路径拼进 root 命令
+                if (!file.absolutePath.startsWith(ctx.cacheDir.absolutePath + File.separator)) {
+                    return@withContext done(false, "安装包路径异常，已中止")
+                }
+                val splitName = if (index == 0) "base" else "split_$index"
+                val write = Shell.su(
+                    ctx,
+                    pmCmd(ctx, "pm install-write -S ${file.length()} $sid $splitName " +
+                            Shell.quote(file.absolutePath)),
+                    // 大包写入慢，给足 10 分钟
+                    timeoutMs = 600_000L,
+                )
+                if (!write.ok || write.merged.contains("Failure")) {
+                    return@withContext done(false, InstallErrors.translate(write.merged))
+                }
+                writtenBytes += file.length()
+                onProgress(
+                    InstallProgress(
+                        InstallProgress.Stage.WRITING,
+                        writtenBytes,
+                        total,
+                        index + 1,
+                        job.files.size,
+                    )
+                )
             }
-            writtenBytes += file.length()
+
+            // 写入只是把字节放进会话，校验、解析、dexopt 都在 commit 里
             onProgress(
                 InstallProgress(
-                    InstallProgress.Stage.WRITING,
-                    writtenBytes,
+                    InstallProgress.Stage.COMMITTING,
                     total,
-                    index + 1,
+                    total,
+                    job.files.size,
                     job.files.size,
                 )
             )
+            val commit = Shell.su(ctx, pmCmd(ctx, "pm install-commit $sid"), timeoutMs = 900_000L)
+            val ok = commit.ok && commit.merged.contains("Success")
+            if (ok) {
+                committed = true
+                done(true, "安装成功")
+            } else {
+                done(false, InstallErrors.translate(commit.merged))
+            }
+        } finally {
+            val sid = sessionId
+            if (sid != null && !committed) {
+                runCatching { Shell.su(ctx, "pm install-abandon $sid", timeoutMs = 15_000L) }
+            }
         }
-
-        // 写入只是把字节放进会话，校验、解析、dexopt 都在 commit 里
-        onProgress(
-            InstallProgress(
-                InstallProgress.Stage.COMMITTING,
-                total,
-                total,
-                job.files.size,
-                job.files.size,
-            )
-        )
-        val commit = Shell.su(ctx, pmCmd(ctx, "pm install-commit $sessionId"))
-        val ok = commit.ok && commit.merged.contains("Success")
-        if (ok) done(true, "安装成功") else done(false, InstallErrors.translate(commit.merged))
     }
 
     companion object {
