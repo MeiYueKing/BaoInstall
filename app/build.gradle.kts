@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -19,25 +21,30 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // 用本机 debug 签名，保证 release 包能直接覆盖安装当前的 debug 包。
-    // 对外分发请换成自己生成的 keystore，否则任何人拿到公版 debug key 都能伪造升级包。
-    signingConfigs {
-        create("localRelease") {
-            storeFile = File(System.getProperty("user.home"), ".android/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+    // Debug 包用 AGP 默认的 debug 签名（本机 ~/.android/debug.keystore）；
+    // Release 包用项目自己的正式签名，密钥信息放在 keystore.properties（已 gitignore）。
+    val keystoreProps = rootProject.file("keystore.properties")
+    val releaseSigning = if (keystoreProps.exists()) {
+        val props = Properties().apply { keystoreProps.inputStream().use { load(it) } }
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(props.getProperty("storeFile"))
+            storePassword = props.getProperty("storePassword")
+            keyAlias = props.getProperty("keyAlias")
+            keyPassword = props.getProperty("keyPassword")
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
+        signingConfigs.getByName("release")
+    } else {
+        null
     }
 
     buildTypes {
-        debug {
-            // 调试期用 assembleDebug，日志只在 Debug 包里输出
-            buildConfigField("boolean", "DEBUG_LOG", "true")
-        }
         release {
-            buildConfigField("boolean", "DEBUG_LOG", "false")
-            signingConfig = signingConfigs.getByName("localRelease")
+            // 没有正式签名就直接失败，避免误用 debug key 发出"正式包"
+            signingConfig = releaseSigning
+                ?: error("缺少 keystore.properties，无法为 Release 签名。参见 README「正式签名」一节")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
@@ -46,6 +53,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            buildConfigField("boolean", "DEBUG_LOG", "false")
+        }
+        debug {
+            // 测试包沿用 AGP 默认 debug 签名；日志只在 Debug 包里输出
+            buildConfigField("boolean", "DEBUG_LOG", "true")
         }
     }
     compileOptions {

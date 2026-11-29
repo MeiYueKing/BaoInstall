@@ -74,3 +74,32 @@ AI 生成的代码可能存在缺陷，尤其涉及 Root 与系统框架的部�
 ## 开发者
 
 芝士🧀雪豹 · [github.com/MeiYueKing](https://github.com/MeiYueKing)
+
+## 签名
+
+| 构建类型 | 签名 | 用途 |
+|---|---|---|
+| Debug | AGP 默认 `~/.android/debug.keystore` | 本地测试，可与旧版本互相覆盖安装 |
+| Release | 项目正式签名（`keystore/baoin-release.jks`） | 对外发布，与 Debug 包**签名不同** |
+
+正式签名信息放在根目录 `keystore.properties`（已 gitignore，不入库）：
+
+```properties
+storeFile=keystore/baoin-release.jks
+storePassword=<密码>
+keyAlias=baointinstall
+keyPassword=<密码>
+```
+
+首次在新机器上构建 Release，需要自行生成一份：
+
+```bash
+keytool -genkeypair -v -keystore keystore/baoin-release.jks -alias baointinstall \
+  -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=BaoInstall, OU=Personal, O=MeiYueKing, L=CN, ST=CN, C=CN"
+```
+
+缺 `keystore.properties` 时 `assembleRelease` 会直接失败，不会退化成 debug 签名。
+
+> 与历史版本（曾用 debug key 签名的 1.0 / 1.1.0 包）签名不同，首次安装正式包需要先卸载旧包。
+> 建议备份 `keystore/baoin-release.jks`，丢失后已发布的应用将无法覆盖升级。
