@@ -263,7 +263,8 @@ private class InstallController(private val ctx: Context) {
      */
     fun cancelDuringInstall() {
         if (state !is InstallState.Installing) return
-        Shell.abortRunning()
+        // 杀 root 命令要起 su，不能占主线程（会 ANR），丢到后台
+        Thread { Shell.abortRunning() }.start()
         installJob?.cancel()
         installJob = null
         state = InstallState.Cancelling

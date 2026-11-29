@@ -138,9 +138,12 @@ object ApkResolver {
     /** 清掉上一次进程被杀留下的残留目录（只处理 1 小时前的，避免误删正在用的） */
     fun sweepStaleInbox(ctx: Context) {
         runCatching {
-            val inbox = File(ctx.cacheDir, INBOX)
             val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
+            val inbox = File(ctx.cacheDir, INBOX)
             inbox.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+            // 崩溃/被杀时留下的命令脚本
+            ctx.cacheDir.listFiles { f -> f.name.startsWith("BAOCMD_") }
+                ?.forEach { if (it.lastModified() < cutoff) it.delete() }
         }
     }
 

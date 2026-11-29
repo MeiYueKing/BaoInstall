@@ -141,7 +141,11 @@ object Shell {
     private fun runQuiet(argv: List<String>): Result = try {
         val process = ProcessBuilder(argv).start()
         val out = StringBuilder()
-        val t = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
+        val t = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { out.appendLine(it) }
+            }
+        }
         t.isDaemon = true
         t.start()
         val finished = process.waitFor(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -162,8 +166,18 @@ object Shell {
         if (marker != null) running = Running(marker, process, scriptPath)
         val out = StringBuilder()
         val err = StringBuilder()
-        val t1 = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
-        val t2 = Thread { process.errorStream.bufferedReader().forEachLine { err.appendLine(it) } }
+        // 进程被 kill 时 read 会抛 InterruptedIOException，线程里没人接就整个进程崩，
+        // 所以两个读流线程必须自己兜住
+        val t1 = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().forEachLine { out.appendLine(it) }
+            }
+        }
+        val t2 = Thread {
+            runCatching {
+                process.errorStream.bufferedReader().forEachLine { err.appendLine(it) }
+            }
+        }
         t1.isDaemon = true
         t2.isDaemon = true
         t1.start()
