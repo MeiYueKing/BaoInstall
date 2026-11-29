@@ -16,9 +16,11 @@ import bao.omk.config.Config
  */
 object ModuleConfig {
 
-    var takeover: Boolean = true
+    // 默认全部关闭：配置没读到就保持系统原生行为（fail-closed），
+    // 读到之后再按用户设置启用。之前默认 true，Provider 读取失败会变成"用户关了也照样接管"。
+    var takeover: Boolean = false
         private set
-    var passIntercept: Boolean = true
+    var passIntercept: Boolean = false
         private set
     var loaded: Boolean = false
         private set

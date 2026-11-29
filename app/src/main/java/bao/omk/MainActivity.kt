@@ -445,7 +445,11 @@ private fun HomePage(tick: Int) {
 
     // Hook 启动后会来 provider 取配置（系统就绪后补读），取一次就写时间戳，
     // 这就是"模块真的在 system_server 里跑着"的证据
-    val moduleActive = remember(tick) { Config.hookSeenAt(ctx) > 0L }
+    // 时间戳只代表"最近一次读到配置"，超过 6 小时不再宣称生效
+    val moduleActive = remember(tick) {
+        val seenAt = Config.hookSeenAt(ctx)
+        seenAt > 0L && System.currentTimeMillis() - seenAt < 6 * 60 * 60 * 1000L
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -980,7 +984,7 @@ private fun AppSettingsPage() {
             title = "清理缓存",
             summary = if (cacheBytes < 0) "计算中…" else formatBytes(cacheBytes),
         ) {
-            ApkResolver.cleanupCache(ctx)
+            ApkResolver.sweepStaleInbox(ctx)
             cacheTick++
         }
     }

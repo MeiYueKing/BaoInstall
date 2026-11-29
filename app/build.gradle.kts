@@ -15,8 +15,8 @@ android {
         applicationId = "bao.omk"
         minSdk = 31
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -94,7 +94,7 @@ dependencies {
 
 // 产物统一命名：dist/BaoInstall-v<版本号>-<Debug|Release>.apk
 // 全程用字符串/File，避免闭包捕获脚本对象（configuration cache 不允许）
-val apkVersionName = "1.1.0"
+val apkVersionName = "1.1.1"
 val distPath = rootProject.projectDir.absolutePath + "/dist"
 
 listOf("Debug" to "debug", "Release" to "release").forEach { (suffix, variantDir) ->

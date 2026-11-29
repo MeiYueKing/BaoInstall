@@ -90,8 +90,18 @@ object Shell {
         return exec(argv, timeoutMs)
     }
 
+    /** 当前在跑的命令，取消安装时直接杀掉 */
+    @Volatile
+    private var running: Process? = null
+
+    fun abortRunning() {
+        runCatching { running?.destroyForcibly() }
+        running = null
+    }
+
     private fun exec(argv: List<String>, timeoutMs: Long = 60_000L): Result = try {
         val process = ProcessBuilder(argv).start()
+        running = process
         val out = StringBuilder()
         val err = StringBuilder()
         val t1 = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
@@ -101,6 +111,7 @@ object Shell {
         t1.start()
         t2.start()
         val finished = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        running = null
         if (!finished) {
             runCatching { process.destroyForcibly() }
             Result(-1, out.toString(), "命令执行超时（${timeoutMs / 1000} 秒），已终止")

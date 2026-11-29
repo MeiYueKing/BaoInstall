@@ -23,12 +23,25 @@ object ApkVerify {
 
     private val DEX_NAME = Regex("classes\\d*\\.dex")
 
+    /** 条目数上限：异常构造的 APK 可能有几十万条目，一次性 toList 会吃掉大量内存 */
+    private const val MAX_ENTRIES = 20_000
+
+    /** 条目超过这个数就跳过 CRC 遍历（校验成本按条目数算，不看压缩体积） */
+    private const val CRC_ENTRY_LIMIT = 3_000
+
     /** @return null 表示通过；否则返回失败原因 */
     fun check(file: File): String? {
         if (!file.name.endsWith(".apk", ignoreCase = true)) return null
         return try {
             ZipFile(file).use { zip ->
-                val entries = zip.entries().toList()
+                val entries = mutableListOf<java.util.zip.ZipEntry>()
+                val it = zip.entries()
+                while (it.hasMoreElements()) {
+                    entries += it.nextElement()
+                    if (entries.size > MAX_ENTRIES) {
+                        return "安装包内条目数量异常（超过 $MAX_ENTRIES），已拒绝"
+                    }
+                }
                 if (entries.isEmpty()) return "安装包是空的（zip 内没有任何条目）"
 
                 val hasManifest = entries.any { it.name == "AndroidManifest.xml" }
@@ -39,7 +52,7 @@ object ApkVerify {
                     Log.i("ApkVerify", "该包没有 classes*.dex，按纯 native/资源包处理")
                 }
 
-                if (file.length() <= CRC_LIMIT) {
+                if (file.length() <= CRC_LIMIT && entries.size <= CRC_ENTRY_LIMIT) {
                     val buffer = ByteArray(64 * 1024)
                     entries.filter { !it.isDirectory }.forEach { entry ->
                         zip.getInputStream(entry).use { ins ->

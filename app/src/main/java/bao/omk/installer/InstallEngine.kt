@@ -57,13 +57,17 @@ object InstallEngine {
     ): InstallOutcome {
         // ColorOS 随时可能把应用冻上，冻结窗口里 binder 调用会失败
         // （Failed transaction）。这类失败是瞬时的，重建会话重试一次基本就过。
-        var outcome = runOnce(ctx, job, onProgress)
-        if (!outcome.success && outcome.message.isTransientFailure()) {
-            delay(800)
+        var outcome: InstallOutcome
+        try {
             outcome = runOnce(ctx, job, onProgress)
+            if (!outcome.success && outcome.message.isTransientFailure()) {
+                delay(800)
+                outcome = runOnce(ctx, job, onProgress)
+            }
+        } finally {
+            // 成功、失败、协程被取消都要清，且只清本任务目录
+            ApkResolver.cleanupTask(job.files)
         }
-        // 无论成功、失败还是协程被取消，都不在缓存里留安装包
-        ApkResolver.cleanupCache(ctx)
         record(ctx, job, outcome)
         return outcome
     }

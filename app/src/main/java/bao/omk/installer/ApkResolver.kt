@@ -56,7 +56,10 @@ object ApkResolver {
         val collected = mutableListOf<File>()
         var budget = cacheBudget(ctx)
 
-        uris.take(MAX_URIS).forEach { uri ->
+        if (uris.size > MAX_URIS) {
+            error("一次最多选择 $MAX_URIS 个安装包（本次 ${uris.size} 个），请分批安装")
+        }
+        uris.forEach { uri ->
             val name = displayName(ctx, uri) ?: "package.apk"
             val file = copyTo(ctx, uri, dir, name, budget, onCopyProgress)
             budget -= file.length()
@@ -95,12 +98,14 @@ object ApkResolver {
         }
         val baseCount = infos.count { it?.splitNames.isNullOrEmpty() }
         if (baseCount > 1) error("包含多个主包，无法合并成一次安装")
+        // 只有 base 才能创建安装会话；只有 split 的输入应当在这里就拦住
+        if (baseCount == 0) error("缺少主包（base.apk），无法安装")
         val splitNames = infos.flatMap { it?.splitNames?.toList().orEmpty() }
         if (splitNames.size != splitNames.distinct().size) error("存在重复的分包名，安装包可能已损坏")
     }
 
     /** 清掉上一次进程被杀留下的残留目录（只处理 1 小时前的，避免误删正在用的） */
-    private fun sweepStaleInbox(ctx: Context) {
+    fun sweepStaleInbox(ctx: Context) {
         runCatching {
             val inbox = File(ctx.cacheDir, INBOX)
             val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
@@ -157,10 +162,10 @@ object ApkResolver {
         val others = mutableListOf<File>()
 
         rest.forEach { file ->
-            val token = splitTokenOf(ctx, file)
+            val abi = abiTokenOf(ctx, file)
             when {
-                ABI_TOKENS.any { token.contains(it) } -> abiPool += file
-                DENSITY_DPI.keys.any { token.contains(it) } -> densityPool += file
+                abi != null -> abiPool += file
+                densityTokenOf(ctx, file) != null -> densityPool += file
                 else -> others += file
             }
         }
@@ -170,7 +175,7 @@ object ApkResolver {
             else -> {
                 // 按 Build.SUPPORTED_ABIS 的顺序取第一个匹配，多个 ABI split 只能留一个
                 val best = deviceAbis.firstNotNullOfOrNull { abi ->
-                    abiPool.firstOrNull { splitTokenOf(ctx, it).contains(abi) }
+                    abiPool.firstOrNull { abiTokenOf(ctx, it) == abi }
                 }
                 // 一个都不匹配说明这个包不支持本机，硬塞一个只会导致 INSTALL_FAILED_NO_MATCHING_ABIS
                 if (best == null) error("安装包里的 ABI 分包与本机都不匹配（设备支持 ${deviceAbis.joinToString()}）")
@@ -180,15 +185,13 @@ object ApkResolver {
 
         val keptDensity = when {
             densityPool.size <= 1 -> densityPool
-            else -> (densityPool.filter { file ->
-                val token = splitTokenOf(ctx, file)
-                DENSITY_DPI[deviceDensity] != 0 && token.contains(deviceDensity)
-            } + densityPool.filter { splitTokenOf(ctx, it).contains("nodpi") }).distinct().ifEmpty {
+            else -> (densityPool.filter { densityTokenOf(ctx, it) == deviceDensity } +
+                densityPool.filter { densityTokenOf(ctx, it) == "nodpi" }).distinct().ifEmpty {
                 // 没有完全匹配就取最接近的一档，nodpi 始终保留
                 val closest = densityPool
-                    .filter { !splitTokenOf(ctx, it).contains("nodpi") }
+                    .filter { densityTokenOf(ctx, it) != "nodpi" }
                     .minByOrNull { dpiDistance(it, ctx) }
-                listOfNotNull(closest) + densityPool.filter { splitTokenOf(ctx, it).contains("nodpi") }
+                listOfNotNull(closest) + densityPool.filter { densityTokenOf(ctx, it) == "nodpi" }
             }
         }
 
@@ -205,6 +208,29 @@ object ApkResolver {
             ?: file.name
     }.getOrDefault(file.name).lowercase()
 
+    /**
+     * 取分包名里出现的"完整密度档位"。
+     * 不能直接用 contains：xhdpi 里包含 hdpi，xxhdpi 里又包含 xhdpi，会跨档误匹配。
+     * 这里按分隔符切词后做等值比较。
+     */
+    private fun densityTokenOf(ctx: Context, file: File): String? {
+        val parts = splitTokenOf(ctx, file)
+            .split('_', '-', '.', '/')
+            .filter { it.isNotBlank() }
+        return parts.firstOrNull { DENSITY_DPI.containsKey(it) }
+    }
+
+    /** 同理，ABI token 也要精确匹配，避免 armeabi 命中 armeabi_v7a 之外的歧义 */
+    private fun abiTokenOf(ctx: Context, file: File): String? {
+        val parts = splitTokenOf(ctx, file)
+            .split('_', '-', '.', '/')
+            .filter { it.isNotBlank() }
+            .toMutableList()
+        // arm64_v8a / armeabi_v7a 这类是两段，拼起来再比
+        val joined = parts.zipWithNext { a, b -> "${a}_$b" }
+        return (joined + parts).firstOrNull { it in ABI_TOKENS }
+    }
+
     private fun deviceDensityToken(ctx: Context): String {
         val dpi = ctx.resources.displayMetrics.densityDpi
         return DENSITY_DPI.entries
@@ -214,9 +240,18 @@ object ApkResolver {
     }
 
     private fun dpiDistance(file: File, ctx: Context): Int {
-        val token = splitTokenOf(ctx, file)
-        val value = DENSITY_DPI.entries.firstOrNull { token.contains(it.key) }?.value ?: 640
+        val token = densityTokenOf(ctx, file)
+        val value = token?.let { DENSITY_DPI[it] } ?: 640
         return kotlin.math.abs(value - ctx.resources.displayMetrics.densityDpi)
+    }
+
+    /** 只清掉某个任务自己的目录（解析时建的 UUID 子目录） */
+    fun cleanupTask(files: List<File>) {
+        files.mapNotNull { it.parentFile }.distinct().forEach { dir ->
+            val inbox = dir.parentFile
+            // 只删 inbox 下的一级子目录，避免误删别的东西
+            if (inbox?.name == INBOX) runCatching { dir.deleteRecursively() }
+        }
     }
 
     /**
@@ -232,7 +267,8 @@ object ApkResolver {
      * 安装过程中用户切回主界面的窗口极窄，这里直接全清，逻辑更简单。
      */
     fun sweepCache(ctx: Context) {
-        cleanupCache(ctx)
+        // 只清过期目录：正在安装的任务目录不能被别人的清理删掉
+        sweepStaleInbox(ctx)
     }
 
     private fun displayName(ctx: Context, uri: Uri): String? {

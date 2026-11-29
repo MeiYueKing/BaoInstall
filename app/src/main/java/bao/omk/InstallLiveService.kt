@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,6 +62,9 @@ class InstallLiveService : Service() {
     @Volatile
     private var state = TaskState.IDLE
 
+    /** 当前安装协程，取消时要真的取消掉，不能只弹个通知 */
+    private var installJob: Job? = null
+
     /** 图标解码一次就够，别在每次进度刷新时重做 */
     private var iconBitmap: Bitmap? = null
     /** 进度没变化就不重复发通知 */
@@ -80,7 +84,7 @@ class InstallLiveService : Service() {
                     if (state != TaskState.READY || files.isEmpty()) return START_NOT_STICKY
                     state = TaskState.INSTALLING
                 }
-                scope.launch { runInstall() }
+                installJob = scope.launch { runInstall() }
                 return START_NOT_STICKY
             }
 
@@ -209,7 +213,7 @@ class InstallLiveService : Service() {
             InstallOutcome(false, describeFailure(t), "root", 0)
         }
 
-        ApkResolver.cleanupCache(this)
+        ApkResolver.cleanupTask(files)
         recordLastInstall(outcome)
         if (outcome.success) showSuccess() else showFailure(outcome.message)
     }
@@ -251,8 +255,15 @@ class InstallLiveService : Service() {
         stopFreezeWatchdog()
         // 先明确告诉用户"正在取消"，大包删除要几秒，不能静默消失
         notify(cancellingNotification())
+        val taskFiles = files
+        // 真正取消：协程 + 正在跑的 su 命令 + 未提交的会话
+        installJob?.cancel()
+        installJob = null
         scope.launch {
-            withContext(Dispatchers.IO) { ApkResolver.cleanupCache(this@InstallLiveService) }
+            withContext(Dispatchers.IO) {
+                Shell.abortRunning()
+                ApkResolver.cleanupTask(taskFiles)
+            }
             delay(400)
             stopEverything()
             resetTask()
@@ -280,6 +291,7 @@ class InstallLiveService : Service() {
     }
 
     private fun showFailure(reason: String) {
+        synchronized(stateLock) { state = TaskState.IDLE }
         stopFreezeWatchdog()
         notifyResult(failureNotification(reason))
         stopForeground(STOP_FOREGROUND_REMOVE)

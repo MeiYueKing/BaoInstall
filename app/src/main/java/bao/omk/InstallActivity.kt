@@ -206,6 +206,9 @@ private class InstallController(private val ctx: Context) {
         private set
 
     private var files: List<File> = emptyList()
+
+    /** 供页面关闭时只清理本任务的目录 */
+    fun taskFiles(): List<File> = files
     private var meta: PackageMeta? = null
 
     suspend fun load(uris: List<Uri>): Boolean = try {
@@ -302,7 +305,7 @@ private fun InstallDialog(
     fun dismiss() {
         // 先停掉还在跑的解析/安装协程，否则它可能在删除之后继续往缓存里写
         scope.cancel()
-        ApkResolver.cleanupCache(ctx)
+        ApkResolver.cleanupTask(controller.taskFiles())
         (ctx as? Activity)?.finish()
     }
 
@@ -313,7 +316,7 @@ private fun InstallDialog(
     // 取消流程：先清掉缓存副本，删完就关页面
     LaunchedEffect(state) {
         if (state is InstallState.Cancelling) {
-            withContext(Dispatchers.IO) { ApkResolver.cleanupCache(ctx) }
+            withContext(Dispatchers.IO) { ApkResolver.cleanupTask(controller.taskFiles()) }
             // 小包删除太快，「正在取消」会一闪而过，留一点可见时间
             delay(400)
             (ctx as? Activity)?.finish()

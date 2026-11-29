@@ -57,11 +57,16 @@ object SystemServerHooks {
                                 // 开关实时生效：关掉就原样回调系统逻辑。
                                 // 回调本身也要兜住，替换方法返回 null 会让 boolean 调用方 NPE。
                                 if (!ModuleConfig.passIntercept) {
-                                    return runCatching {
+                                    // 原方法抛异常时按原样抛出，不要兜成 false——
+                                    // 在拦截语义下 false 等于"放行"，属于 fail-open
+                                    return try {
                                         XposedBridge.invokeOriginalMethod(
                                             param.method, param.thisObject, param.args
                                         )
-                                    }.getOrDefault(false)
+                                    } catch (t: Throwable) {
+                                        HookLog.e("原方法调用异常，按原样抛出", t)
+                                        throw t
+                                    }
                                 }
                                 return false
                             }
