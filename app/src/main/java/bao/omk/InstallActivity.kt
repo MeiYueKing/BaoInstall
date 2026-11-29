@@ -337,6 +337,7 @@ private fun InstallDialog(
         // 先停掉还在跑的解析/安装协程，否则它可能在删除之后继续往缓存里写
         scope.cancel()
         ApkResolver.cleanupTask(controller.taskFiles())
+        ApkResolver.cleanupLastTask()
         (ctx as? Activity)?.finish()
     }
 
@@ -347,7 +348,10 @@ private fun InstallDialog(
     // 取消流程：先清掉缓存副本，删完就关页面
     LaunchedEffect(state) {
         if (state is InstallState.Cancelling) {
-            withContext(Dispatchers.IO) { ApkResolver.cleanupTask(controller.taskFiles()) }
+            withContext(Dispatchers.IO) {
+                ApkResolver.cleanupTask(controller.taskFiles())
+                ApkResolver.cleanupLastTask()
+            }
             // 小包删除太快，「正在取消」会一闪而过，留一点可见时间
             delay(400)
             (ctx as? Activity)?.finish()

@@ -107,6 +107,8 @@ class InstallLiveService : Service() {
             }
             state = TaskState.PREPARING
         }
+        // 进入新任务前，inbox 里的一切都是上一轮遗留（状态机保证此刻没有任务在跑）
+        ApkResolver.cleanupAllTasks(this)
         // 上一单的 files / meta / 图标 / 进度必须清干净，
         // 否则新任务会沿用旧包的信息（典型表现：通知里图标还是上一个应用）
         resetTask()
@@ -225,6 +227,7 @@ class InstallLiveService : Service() {
         }
 
         ApkResolver.cleanupTask(files)
+        ApkResolver.cleanupLastTask()
         recordLastInstall(outcome)
         if (outcome.success) showSuccess() else showFailure(outcome.message)
     }
@@ -273,7 +276,9 @@ class InstallLiveService : Service() {
         scope.launch {
             withContext(Dispatchers.IO) {
                 Shell.abortRunning()
+                // files 可能还没赋值（读取阶段取消），所以两条路都清
                 ApkResolver.cleanupTask(taskFiles)
+                ApkResolver.cleanupLastTask()
             }
             delay(400)
             stopEverything()

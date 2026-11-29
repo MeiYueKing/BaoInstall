@@ -37,6 +37,10 @@ object ApkResolver {
     /** 分包数量上限，防止构造上万个条目的压缩包 */
     private const val MAX_ENTRIES = 200
 
+    /** 最近一次解析用的任务目录：取消时可能 files 还没赋值，靠它兜底清理 */
+    @Volatile
+    private var lastTaskDir: File? = null
+
     /** 一次最多接收的 Uri 数量 */
     private const val MAX_URIS = 20
 
@@ -52,6 +56,7 @@ object ApkResolver {
         // 每次解析独立目录：并行任务不会互相删文件，失败时也只清自己的
         val dir = File(File(ctx.cacheDir, INBOX), UUID.randomUUID().toString().take(8))
         dir.mkdirs()
+        lastTaskDir = dir
         sweepStaleInbox(ctx)
 
         val collected = mutableListOf<File>()
@@ -82,7 +87,30 @@ object ApkResolver {
                 error("安装包检查未通过：$reason")
             }
         }
-        return orderBaseFirst(ctx, filterSplits(ctx, result))
+        return try {
+            orderBaseFirst(ctx, filterSplits(ctx, result))
+        } catch (t: Throwable) {
+            dir.deleteRecursively()
+            throw t
+        }
+    }
+
+    /**
+     * 清掉 inbox 下所有任务目录。
+     * 只在"确认当前没有任何任务在跑"的地方调用（服务进入新任务前）。
+     */
+    fun cleanupAllTasks(ctx: Context) {
+        runCatching {
+            File(ctx.cacheDir, INBOX).listFiles()?.forEach { it.deleteRecursively() }
+        }
+        lastTaskDir = null
+    }
+
+    /** 清掉最近一次任务的目录（文件可能还在写，也可能 files 压根没赋值） */
+    fun cleanupLastTask() {
+        val dir = lastTaskDir ?: return
+        lastTaskDir = null
+        if (dir.parentFile?.name == INBOX) runCatching { dir.deleteRecursively() }
     }
 
     /** 落地的多个包必须同属一个应用：包名一致、只有一个主包、分包名不重复 */
@@ -109,7 +137,7 @@ object ApkResolver {
     fun sweepStaleInbox(ctx: Context) {
         runCatching {
             val inbox = File(ctx.cacheDir, INBOX)
-            val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+            val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
             inbox.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
         }
     }
