@@ -213,7 +213,17 @@ private class InstallController(private val ctx: Context) {
 
     suspend fun load(uris: List<Uri>): Boolean = try {
         state = InstallState.Loading
-        val resolved = withContext(Dispatchers.IO) { ApkResolver.resolve(ctx, uris) }
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val resolved = withContext(Dispatchers.IO) {
+            ApkResolver.resolve(
+                ctx = ctx,
+                uris = uris,
+                onCheck = {
+                    // 页面关掉后复制应立即停下，别继续往缓存里写
+                    if (job?.isActive == false) throw kotlinx.coroutines.CancellationException("已关闭")
+                },
+            )
+        }
         if (resolved.isEmpty()) {
             state = InstallState.Failed("没有解析到可安装的 APK")
             false

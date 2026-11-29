@@ -77,31 +77,72 @@ object Shell {
         return result.ok && result.out.trim() == "0"
     }
 
-    /** 以 root 执行一段 shell 脚本 */
+    /** 执行 root 命令。 */
     /**
      * 执行 root 命令。
      *
-     * @param timeoutMs 超时后强杀进程并返回失败，避免 pm 卡住导致安装永远停在等待
+     * @param timeoutMs 超时后先杀本进程能杀的那一层，再交给 root 按标记清理整条子进程链。
      */
     fun su(ctx: Context, script: String, timeoutMs: Long = 60_000L): Result {
         if (!hasRoot(ctx)) return Result(-1, "", "未获得 Root 权限")
         val launcher = prefix ?: return Result(-1, "", "未获得 Root 权限")
-        val argv = if (launcher.isEmpty()) listOf("sh", "-c", script) else launcher + script
-        return exec(argv, timeoutMs)
+        // 每命令带唯一标记：取消/超时时靠它在 root 侧 pkill 整条链
+        val marker = "BAOCMD_" + java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val tagged = "# $marker\n" + script
+        val argv = if (launcher.isEmpty()) listOf("sh", "-c", tagged) else launcher + tagged
+        return exec(argv, timeoutMs, marker)
     }
 
-    /** 当前在跑的命令，取消安装时直接杀掉 */
+    private class Running(val marker: String, val process: Process)
+
     @Volatile
-    private var running: Process? = null
+    private var running: Running? = null
 
+    /**
+     * 终止当前命令。
+     *
+     * 本进程只能杀掉自己 fork 的那一层（su 提权后是 root，本进程无权直接 kill），
+     * 所以先 destroyForcibly，再用 root 执行 pkill 把整条子进程链带走。
+     */
     fun abortRunning() {
-        runCatching { running?.destroyForcibly() }
+        val r = running ?: return
         running = null
+        runCatching { r.process.destroyForcibly() }
+        killByMarker(r.marker)
     }
 
-    private fun exec(argv: List<String>, timeoutMs: Long = 60_000L): Result = try {
+    /** 交给 root 杀掉带该标记的整条命令链 */
+    private fun killByMarker(marker: String) {
+        val launcher = prefix ?: return
+        // 用 [x] 让 pkill 自身的命令行不匹配，避免把执行 pkill 的 shell 一起杀掉
+        val pattern = if (marker.length > 8) {
+            marker.substring(0, 8) + "[" + marker[8] + "]" + marker.substring(9)
+        } else {
+            marker
+        }
+        val cmd = "pkill -9 -f " + quote(pattern) + " >/dev/null 2>&1; true"
+        val argv = if (launcher.isEmpty()) listOf("sh", "-c", cmd) else launcher + cmd
+        runQuiet(argv)
+    }
+
+    /** 不参与 running 跟踪的短命令（用于收尾清理） */
+    private fun runQuiet(argv: List<String>): Result = try {
         val process = ProcessBuilder(argv).start()
-        running = process
+        val out = StringBuilder()
+        val t = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
+        t.isDaemon = true
+        t.start()
+        val finished = process.waitFor(8_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (!finished) process.destroyForcibly()
+        t.join(1_000)
+        Result(if (finished) process.exitValue() else -1, out.toString(), "")
+    } catch (t: Throwable) {
+        Result(-1, "", t.message ?: "清理命令失败")
+    }
+
+    private fun exec(argv: List<String>, timeoutMs: Long = 60_000L, marker: String? = null): Result = try {
+        val process = ProcessBuilder(argv).start()
+        if (marker != null) running = Running(marker, process)
         val out = StringBuilder()
         val err = StringBuilder()
         val t1 = Thread { process.inputStream.bufferedReader().forEachLine { out.appendLine(it) } }
@@ -114,6 +155,7 @@ object Shell {
         running = null
         if (!finished) {
             runCatching { process.destroyForcibly() }
+            if (marker != null) killByMarker(marker)
             Result(-1, out.toString(), "命令执行超时（${timeoutMs / 1000} 秒），已终止")
         } else {
             t1.join(3_000)

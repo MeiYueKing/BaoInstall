@@ -134,17 +134,28 @@ class InstallLiveService : Service() {
     private suspend fun prepare(uris: List<Uri>) {
         try {
             var lastPercent = -1
+            // 复制是纯阻塞 I/O，超时/取消不会自动生效，这里把取消转成异常抛出去
+            val currentJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             val resolved = withTimeoutOrNull(5 * 60 * 1000L) {
                 withContext(Dispatchers.IO) {
-                ApkResolver.resolve(this@InstallLiveService, uris) { copied, total ->
-                    if (total > 0) {
-                        val percent = (copied * 100 / total).toInt()
-                        if (percent != lastPercent) {
-                            lastPercent = percent
-                            notify(readingNotification(percent))
+                ApkResolver.resolve(
+                    ctx = this@InstallLiveService,
+                    uris = uris,
+                    onCopyProgress = { copied, total ->
+                        if (total > 0) {
+                            val percent = (copied * 100 / total).toInt()
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                notify(readingNotification(percent))
+                            }
                         }
-                    }
-                }
+                    },
+                    onCheck = {
+                        if (currentJob?.isActive == false) {
+                            throw kotlinx.coroutines.CancellationException("任务已取消")
+                        }
+                    },
+                )
                 }
             }
             if (resolved == null) {

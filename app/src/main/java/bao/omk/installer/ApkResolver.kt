@@ -47,6 +47,7 @@ object ApkResolver {
         ctx: Context,
         uris: List<Uri>,
         onCopyProgress: ((copied: Long, total: Long) -> Unit)? = null,
+        onCheck: (() -> Unit)? = null,
     ): List<File> {
         // 每次解析独立目录：并行任务不会互相删文件，失败时也只清自己的
         val dir = File(File(ctx.cacheDir, INBOX), UUID.randomUUID().toString().take(8))
@@ -61,7 +62,7 @@ object ApkResolver {
         }
         uris.forEach { uri ->
             val name = displayName(ctx, uri) ?: "package.apk"
-            val file = copyTo(ctx, uri, dir, name, budget, onCopyProgress)
+            val file = copyTo(ctx, uri, dir, name, budget, onCopyProgress, onCheck)
             budget -= file.length()
             if (file.name.endsWith(".apk", ignoreCase = true) || !looksLikeZip(file)) {
                 collected += file
@@ -286,6 +287,7 @@ object ApkResolver {
         name: String,
         limit: Long,
         onCopyProgress: ((Long, Long) -> Unit)? = null,
+        onCheck: (() -> Unit)? = null,
     ): File {
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "package.apk" }
         val target = File(dir, UUID.randomUUID().toString().take(8) + "_" + safe)
@@ -304,6 +306,8 @@ object ApkResolver {
                     digest?.update(buffer, 0, length)
                     // 复制进度：1.5GB 的包要几十秒，没有百分比用户会以为卡死
                     onCopyProgress?.invoke(copied, if (expected > 0) expected else -1L)
+                    // 每 64KB 检查一次取消：纯阻塞 I/O 不会自己响应协程取消
+                    onCheck?.invoke()
                 }
             }
         }
