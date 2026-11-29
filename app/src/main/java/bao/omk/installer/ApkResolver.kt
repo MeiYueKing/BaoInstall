@@ -101,8 +101,11 @@ object ApkResolver {
      */
     fun cleanupAllTasks(ctx: Context) {
         runCatching {
-            val dirs = File(ctx.cacheDir, INBOX).listFiles().orEmpty()
+            val inbox = File(ctx.cacheDir, INBOX)
+            val dirs = inbox.listFiles().orEmpty()
             val ok = dirs.count { it.deleteRecursively() }
+            // 容器目录本身也收掉，下次解析会重新建
+            if (inbox.exists() && inbox.list()?.isEmpty() != false) inbox.delete()
             if (Log.ENABLED) Log.i("ApkResolver", "cleanupAllTasks: ${dirs.size} 个目录，删除 $ok 个")
         }
         lastTaskDir = null
